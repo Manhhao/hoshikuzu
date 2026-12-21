@@ -71,6 +71,7 @@ pub struct Piece {
     pub end: f32,
     pub starts_page: bool,
     pub keeps_with_next: bool,
+    separator: bool,
     pub overflow: f32,
     pub room: f32,
 }
@@ -487,6 +488,7 @@ impl FormattingContext {
             end,
             starts_page,
             keeps_with_next: false,
+            separator: false,
             overflow: 0.0,
             room: 0.0,
         });
@@ -546,6 +548,7 @@ impl FormattingContext {
 
     fn keep_together(&mut self, first: usize, start: f32) {
         let (piece, last) = (self.pieces[first], self.pieces[self.pieces.len() - 1]);
+        let separator = self.pieces[first..].iter().all(|piece| piece.separator);
         self.pieces.truncate(first);
 
         let overflow = (piece.overflow - (piece.start - start)).max(0.0);
@@ -554,6 +557,7 @@ impl FormattingContext {
             end: self.cursor,
             starts_page: piece.starts_page,
             keeps_with_next: piece.keeps_with_next,
+            separator,
             overflow,
             room: last.room + self.cursor - last.end,
         });
@@ -1009,6 +1013,7 @@ impl LayoutPass<'_> {
     ) {
         let style = &*node.style;
         let axes = axes(context.vertical);
+        context.starts_page |= style.break_before;
 
         if let BoxKind::Image(index) = node.kind {
             return self.lay_out_image(context, node, index, area);
@@ -1385,6 +1390,11 @@ impl LayoutPass<'_> {
         context.boxes[open_block.index].block_size = block_size;
 
         let rects = context.box_rects(style, placed, block_size, axes);
+        if !rects.is_empty() {
+            for piece in &mut context.pieces[open_block.pieces..] {
+                piece.separator = false;
+            }
+        }
         context
             .flow
             .rects
@@ -1940,10 +1950,12 @@ impl LayoutPass<'_> {
             );
 
             context.flow.lines.push(line);
+            let separator = context.marker.is_none() && line_units.iter().all(|u| u.is_hard_break);
             context.place_marker(area.inline_start, baseline);
             context.push_piece(context.cursor, context.cursor + over + under);
 
             let piece = context.pieces.last_mut().unwrap();
+            piece.separator = separator;
             (piece.overflow, piece.room) = (overflow, piece.end - atoms_end);
             context.inline_end = context.inline_end.max(extent);
             context.cursor += over + under;
@@ -2032,7 +2044,7 @@ impl LayoutPass<'_> {
                 } else {
                     MonoRuby::Nakatsuki
                 },
-                justifies: true,
+                justifies: settings.expand_lines,
                 justifies_last: block.text_align_last == AlignLast::Justify,
             };
             let items = std::mem::take(&mut self.jlreq.items);
@@ -3129,26 +3141,34 @@ fn paginate(
         pieces
     };
 
+    let mut has_content = false;
     for (k, piece) in breakable.iter().enumerate() {
         let page = *pages.last().unwrap();
         let limit = page + fill + allowance;
         let overflows = |piece: &Piece| piece.end > limit + 0.01;
 
-        if piece.start > page + 0.01 && (piece.starts_page || overflows(piece)) {
-            let (start, next_allowance) = page_start(piece.start, piece);
-            pages.push(start);
-            allowance = next_allowance;
-        } else if piece.keeps_with_next
-            && piece.start > page + 0.01
+        let breaks_group = piece.keeps_with_next
             && (k == 0 || !pieces[k - 1].keeps_with_next)
-            && let Some(next) = pieces[k..].iter().find(|later| !later.keeps_with_next)
-            && !next.starts_page
-            && overflows(next)
+            && pieces[k..]
+                .iter()
+                .find(|later| !later.keeps_with_next)
+                .is_some_and(|next| !next.starts_page && overflows(next));
+        if piece.start > page + 0.01
+            && ((k > 0 && piece.starts_page) || overflows(piece) || breaks_group)
         {
             let (start, next_allowance) = page_start(piece.start, piece);
-            pages.push(start);
+            if has_content {
+                pages.push(start);
+            } else {
+                *pages.last_mut().unwrap() = start;
+            }
             allowance = next_allowance;
+            has_content = false;
         }
+        has_content |= !piece.separator;
+    }
+    if !has_content && pages.len() > 1 {
+        pages.pop();
     }
 
     pages

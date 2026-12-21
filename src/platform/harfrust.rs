@@ -9,10 +9,26 @@ use super::{ShapedGlyph, TextRun};
 use crate::css::types::FontVariantNumeric;
 use crate::font::{Face, FaceId};
 
+pub(crate) fn fallback_character(ch: char) -> Option<char> {
+    match harfrust::unicode::decompose(ch as u32)? {
+        harfrust::unicode::Decomposed::Singleton(base) => char::from_u32(base),
+        harfrust::unicode::Decomposed::Pair(..) => None,
+    }
+}
+
+type PlanKey = (
+    FaceId,
+    Direction,
+    Option<Script>,
+    bool,
+    FontVariantNumeric,
+    Language,
+);
+
 pub struct FontShaping {
     buffer: Buffer,
     language: Language,
-    plans: FxHashMap<(FaceId, Direction, Option<Script>, bool, FontVariantNumeric), ShapePlan>,
+    plans: FxHashMap<PlanKey, ShapePlan>,
     kern_plans: FxHashMap<(FaceId, Option<Script>, bool, bool), ShapePlan>,
 }
 
@@ -32,6 +48,10 @@ impl FontShaping {
     pub const PAINTS_KERNING: bool = false;
 
     pub fn shape(&mut self, run: TextRun) -> Vec<ShapedGlyph> {
+        let language = run
+            .locale
+            .and_then(Language::new)
+            .unwrap_or_else(|| self.language.clone());
         let metrics = run.face;
         let font = ShaperFont::new(&metrics.font);
 
@@ -43,7 +63,7 @@ impl FontShaping {
                 (_, true) => Direction::RightToLeft,
                 _ => Direction::LeftToRight,
             });
-        self.buffer.set_language(Some(self.language.clone()));
+        self.buffer.set_language(Some(language.clone()));
         self.buffer.guess_segment_properties();
 
         let mut features_buf = [Feature::new(Tag::new(b"kern"), 0, ..); 8];
@@ -57,15 +77,16 @@ impl FontShaping {
         }
         let features = &features_buf[..features_len];
         let (direction, script) = (self.buffer.direction(), self.buffer.script());
-        let plan_key = (run.face_id, direction, script, run.kerns, run.numeric);
+        let plan_key = (
+            run.face_id,
+            direction,
+            script,
+            run.kerns,
+            run.numeric,
+            language.clone(),
+        );
         let plan = self.plans.entry(plan_key).or_insert_with(|| {
-            ShapePlan::new(
-                &metrics.font,
-                direction,
-                script,
-                Some(&self.language),
-                features,
-            )
+            ShapePlan::new(&metrics.font, direction, script, Some(&language), features)
         });
 
         harfrust::shape(

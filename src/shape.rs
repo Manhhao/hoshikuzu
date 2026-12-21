@@ -183,21 +183,21 @@ impl ParagraphRuns {
         }
     }
 
-    fn contains(&self, header: RunHeader, text: &str) -> bool {
+    fn contains(&self, header: &RunHeader, text: &str) -> bool {
         match self {
             ParagraphRuns::Small(entries) => {
-                entries.iter().any(|(h, t, _)| *h == header && &**t == text)
+                entries.iter().any(|(h, t, _)| h == header && &**t == text)
             }
             ParagraphRuns::Large(runs) => runs.contains(header, text),
         }
     }
 
-    fn remove(&mut self, header: RunHeader, text: &str) -> Option<(Arc<str>, SharedRun)> {
+    fn remove(&mut self, header: &RunHeader, text: &str) -> Option<(Arc<str>, SharedRun)> {
         match self {
             ParagraphRuns::Small(entries) => {
                 let pos = entries
                     .iter()
-                    .position(|(h, t, _)| *h == header && &**t == text)?;
+                    .position(|(h, t, _)| h == header && &**t == text)?;
                 let (_, key, raw) = entries.swap_remove(pos);
                 Some((key, raw))
             }
@@ -244,7 +244,14 @@ pub struct ShapedParagraph {
 }
 
 type RawGlyph = (u32, u32, [f32; 4]);
-type RunHeader = (FaceId, RunKind, bool, u32, FontVariantNumeric);
+type RunHeader = (
+    FaceId,
+    RunKind,
+    bool,
+    u32,
+    FontVariantNumeric,
+    Option<Arc<str>>,
+);
 type RunKey = (RunHeader, Arc<str>);
 type SharedRun = Arc<[RawGlyph]>;
 
@@ -257,29 +264,29 @@ struct ShapedRuns {
 }
 
 impl ShapedRuns {
-    fn get(&self, header: RunHeader, text: &str) -> Option<(Arc<str>, SharedRun)> {
+    fn get(&self, header: &RunHeader, text: &str) -> Option<(Arc<str>, SharedRun)> {
         if self.len == 0 {
             return None;
         }
         self.by_header
-            .get(&header)?
+            .get(header)?
             .get_key_value(text)
             .map(|(key, value)| (key.clone(), value.clone()))
     }
 
-    fn contains(&self, header: RunHeader, text: &str) -> bool {
+    fn contains(&self, header: &RunHeader, text: &str) -> bool {
         self.len != 0
             && self
                 .by_header
-                .get(&header)
+                .get(header)
                 .is_some_and(|runs| runs.contains_key(text))
     }
 
-    fn remove(&mut self, header: RunHeader, text: &str) -> Option<(Arc<str>, SharedRun)> {
+    fn remove(&mut self, header: &RunHeader, text: &str) -> Option<(Arc<str>, SharedRun)> {
         if self.len == 0 {
             return None;
         }
-        let removed = self.by_header.get_mut(&header)?.remove_entry(text)?;
+        let removed = self.by_header.get_mut(header)?.remove_entry(text)?;
         self.len -= 1;
         Some(removed)
     }
@@ -787,6 +794,7 @@ impl Shaper {
             false,
             size,
             FontVariantNumeric::NORMAL,
+            None,
         );
         let em = space[0].2[0] / self.fonts.faces[face as usize].upem;
         self.ideographic_advances.insert(key, em);
@@ -915,6 +923,7 @@ impl Shaper {
                     role,
                     style.color,
                     style.numeric,
+                    style.locale.clone(),
                 );
             }
 
@@ -1185,6 +1194,7 @@ impl Shaper {
             Role::Mark,
             color,
             FontVariantNumeric::NORMAL,
+            style.locale.clone(),
         );
 
         let advance = self.clusters[0].advance;
@@ -1472,12 +1482,13 @@ impl Shaper {
         text: &str,
         size: f32,
         numeric: FontVariantNumeric,
+        locale: Option<Arc<str>>,
     ) -> RunHeader {
         let without_kern = !self.paints_kerning(kind)
             && matches!(kind, RunKind::Horizontal | RunKind::Upright)
             && !(self.is_jlreq && text.chars().next().is_some_and(is_western));
 
-        (face, kind, without_kern, size.to_bits(), numeric)
+        (face, kind, without_kern, size.to_bits(), numeric, locale)
     }
 
     pub fn shape_tree(&mut self, tree: &Tree, previous: &[Option<ShapedParagraph>]) {
@@ -1538,7 +1549,7 @@ impl Shaper {
         let shaped = self.shape_keys(&keys);
         for ((header, text), raw) in keys.into_iter().zip(shaped) {
             let raw: SharedRun = Arc::from(raw);
-            self.cache_run(header, text.clone(), raw.clone());
+            self.cache_run(header.clone(), text.clone(), raw.clone());
             self.shaped_runs.insert(header, text, raw);
         }
     }
@@ -1558,11 +1569,17 @@ impl Shaper {
             }
 
             let style = &spans[run.span as usize].style;
-            let header =
-                self.run_header(run.face, run.kind, run_text, style.font_size, style.numeric);
-            let is_shaped = self.shaped_runs.contains(header, run_text)
-                || self.previous_runs.contains(header, run_text)
-                || self.cached_runs.contains(header, run_text);
+            let header = self.run_header(
+                run.face,
+                run.kind,
+                run_text,
+                style.font_size,
+                style.numeric,
+                style.locale.clone(),
+            );
+            let is_shaped = self.shaped_runs.contains(&header, run_text)
+                || self.previous_runs.contains(&header, run_text)
+                || self.cached_runs.contains(&header, run_text);
 
             if !is_shaped {
                 let key = (header, Arc::from(run_text));
@@ -1578,7 +1595,8 @@ impl Shaper {
         let batch: Vec<TextRun> = keys
             .iter()
             .map(
-                |((face, kind, without_kern, size, numeric), text)| TextRun {
+                |((face, kind, without_kern, size, numeric, locale), text)| TextRun {
+                    locale: locale.as_deref(),
                     face: &self.fonts.faces[*face as usize],
                     face_id: *face,
                     size: f32::from_bits(*size),
@@ -1609,22 +1627,30 @@ impl Shaper {
         role: Role,
         color: [u8; 4],
         numeric: FontVariantNumeric,
+        locale: Option<Arc<str>>,
     ) {
         self.clusters.clear();
 
-        let header = self.run_header(face, kind, text, size, numeric);
+        let header = self.run_header(face, kind, text, size, numeric, locale);
         let (key_text, cached_raw) = match self
             .shaped_runs
-            .remove(header, text)
-            .or_else(|| self.previous_runs.remove(header, text))
-            .or_else(|| self.cached_runs.get(header, text))
+            .remove(&header, text)
+            .or_else(|| self.previous_runs.remove(&header, text))
+            .or_else(|| self.cached_runs.get(&header, text))
         {
             Some(found) => found,
             None => {
-                let raw: SharedRun =
-                    Arc::from(self.shape_text(face, text, kind, header.2, size, numeric));
+                let raw: SharedRun = Arc::from(self.shape_text(
+                    face,
+                    text,
+                    kind,
+                    header.2,
+                    size,
+                    numeric,
+                    header.5.as_deref(),
+                ));
                 let key_text: Arc<str> = Arc::from(text);
-                self.cache_run(header, key_text.clone(), raw.clone());
+                self.cache_run(header.clone(), key_text.clone(), raw.clone());
                 (key_text, raw)
             }
         };
@@ -1805,6 +1831,7 @@ impl Shaper {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn shape_text(
         &mut self,
         face: FaceId,
@@ -1813,9 +1840,11 @@ impl Shaper {
         without_kern: bool,
         size: f32,
         numeric: FontVariantNumeric,
+        locale: Option<&str>,
     ) -> Vec<(u32, u32, [f32; 4])> {
         let timer = Stats::start();
         let shaped = self.font_shaping.shape(TextRun {
+            locale,
             face: &self.fonts.faces[face as usize],
             face_id: face,
             size,
@@ -1838,7 +1867,16 @@ impl Shaper {
         let text = ch.encode_utf8(&mut [0; 4]).to_string();
         let size = self.fonts.faces[face as usize].upem;
         let [upright, horizontal] = [RunKind::Upright, RunKind::Horizontal].map(|kind| {
-            self.shape_text(face, &text, kind, false, size, FontVariantNumeric::NORMAL)[0].0
+            self.shape_text(
+                face,
+                &text,
+                kind,
+                false,
+                size,
+                FontVariantNumeric::NORMAL,
+                None,
+            )[0]
+            .0
         });
 
         let form = upright != horizontal;

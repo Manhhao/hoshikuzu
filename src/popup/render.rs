@@ -974,7 +974,7 @@ impl<'a> Painter<'a> {
         self.mask_sources
             .entry(Arc::clone(data))
             .or_insert_with(|| {
-                let svg = usvg::Tree::from_data(data, &usvg::Options::default());
+                let svg = usvg::Tree::from_data(data, &svg_options_without_files());
                 match svg {
                     Ok(tree) => Some(Rc::new(MaskSource::Svg(Box::new(tree)))),
                     Err(_) => image::load_from_memory(data)
@@ -1724,10 +1724,20 @@ fn svg_options(fonts: &Fonts) -> Arc<usvg::Options<'static>> {
     options
 }
 
+fn svg_options_without_files() -> usvg::Options<'static> {
+    usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 fn svg_options_with(fonts: &Fonts) -> usvg::Options<'static> {
     let mut options = usvg::Options {
         fontdb: SYSTEM_SVG_FONTS.clone(),
-        ..Default::default()
+        ..svg_options_without_files()
     };
     let fontdb = options.fontdb_mut();
     for (path, name) in fonts.added_files() {
@@ -1765,6 +1775,23 @@ pub fn is_svg(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+}
+
+pub fn fit_svg(bytes: &[u8], max_size: u32, fonts: &Fonts) -> Option<Canvas> {
+    if max_size == 0 {
+        return None;
+    }
+    let tree = usvg::Tree::from_data(bytes, &svg_options(fonts)).ok()?;
+    let size = tree.size();
+    let scale = max_size as f32 / size.width().max(size.height());
+    let width = (size.width() * scale).round().max(1.0) as u32;
+    let height = (size.height() * scale).round().max(1.0) as u32;
+    Some(render_usvg(
+        &tree,
+        zeno::Transform::scale(scale, scale),
+        width,
+        height,
+    ))
 }
 
 pub fn decode_image(

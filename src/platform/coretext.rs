@@ -329,7 +329,7 @@ unsafe fn descriptor(face: &Face) -> CFTypeRef {
             kCFAllocatorNull,
         );
         let array = CTFontManagerCreateFontDescriptorsFromData(data);
-        let descriptor = match &face.postscript_name {
+        let mut descriptor = match &face.postscript_name {
             None if (face.index as isize) < CFArrayGetCount(array) => {
                 CFRetain(CFArrayGetValueAtIndex(array, face.index as isize))
             }
@@ -350,17 +350,15 @@ unsafe fn descriptor(face: &Face) -> CFTypeRef {
         CFRelease(array);
         CFRelease(data);
 
-        match face.weight {
-            Some(weight) => {
-                let number = CFNumberCreate(null(), 3, &u32::from_be_bytes(*b"wght"));
-                let copy =
-                    CTFontDescriptorCreateCopyWithVariation(descriptor, number, weight as f64);
-                CFRelease(number);
-                CFRelease(descriptor);
-                copy
-            }
-            None => descriptor,
+        for axis in &*face.axes {
+            let number = CFNumberCreate(null(), 3, &u32::from_be_bytes(axis.tag));
+            let copy =
+                CTFontDescriptorCreateCopyWithVariation(descriptor, number, axis.value() as f64);
+            CFRelease(number);
+            CFRelease(descriptor);
+            descriptor = copy;
         }
+        descriptor
     }
 }
 
@@ -368,7 +366,7 @@ type FontDataKey = (usize, usize);
 type FontKey = (
     FontDataKey,
     u32,
-    u32,
+    Arc<[crate::font::FontAxis]>,
     Option<Box<str>>,
     u32,
     FontVariantNumeric,
@@ -420,7 +418,7 @@ fn font_key_for(face: &Face, size: f32, numeric: FontVariantNumeric) -> FontKey 
     (
         font_data_key(&face.bytes),
         face.index,
-        face.weight.unwrap_or_default().to_bits(),
+        face.axes.clone(),
         face.postscript_name.clone(),
         size.to_bits(),
         numeric,
@@ -580,6 +578,7 @@ fn cache_upright_forms(runs: &[TextRun], upright: &[usize], upright_fonts: &[Fon
         .iter()
         .zip(&texts)
         .map(|((_, _, run), text)| TextRun {
+            locale: run.locale,
             face: run.face,
             face_id: run.face_id,
             size: run.size,
@@ -830,6 +829,7 @@ fn pair_kerning_width(
     kerns: bool,
 ) -> f64 {
     let run = TextRun {
+        locale: None,
         face,
         face_id,
         size: face.upem,
@@ -874,6 +874,7 @@ fn pair_kerning(face: &Face, face_id: FaceId, pair: &str, glyphs: &[u32]) -> f32
     let kerned = pair_kerning_width(face, face_id, pair, glyphs, true);
     let solid = if glyphs.len() == 2 {
         let run = TextRun {
+            locale: None,
             face,
             face_id,
             size: face.upem,
@@ -1635,6 +1636,7 @@ impl FontShaping {
         }
 
         let run = TextRun {
+            locale: None,
             face,
             face_id,
             size: face.upem,
@@ -1669,6 +1671,7 @@ impl FontShaping {
                     .entry((face_id, size.to_bits(), glyph.0))
                     .or_insert_with(|| {
                         let run = TextRun {
+                            locale: None,
                             face,
                             face_id,
                             size,

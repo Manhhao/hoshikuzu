@@ -193,6 +193,7 @@ pub struct LookupResult {
     pub reading: String,
     pub matched: String,
     pub deinflection_trace: Vec<TransformGroup>,
+    pub deinflection_trace_rows: Vec<Vec<TransformGroup>>,
     pub glossaries: Vec<GlossaryEntry>,
     pub frequencies: Vec<FrequencyEntry>,
     pub pitches: Vec<PitchEntry>,
@@ -1017,6 +1018,7 @@ impl Builder<'_> {
 
     fn tag_rows(&mut self, parent: usize, entry: &LookupResult, settings: &PopupSettings) {
         if entry.deinflection_trace.is_empty()
+            && entry.deinflection_trace_rows.is_empty()
             && entry.frequencies.is_empty()
             && entry.pitches.is_empty()
             && !settings.show_expression_tags
@@ -1040,9 +1042,12 @@ impl Builder<'_> {
             }
         }
 
-        if !entry.deinflection_trace.is_empty() {
+        let traces = std::iter::once(&entry.deinflection_trace)
+            .chain(&entry.deinflection_trace_rows)
+            .filter(|trace| !trace.is_empty());
+        for trace in traces {
             let row = self.element(container, "div", Some("tag-row"));
-            for transform_group in &entry.deinflection_trace {
+            for transform_group in trace {
                 let tag = self.element(row, "span", Some("deinflection-tag"));
                 self.dom.set_attribute(
                     tag,

@@ -6,11 +6,28 @@ pub fn read_image_size(mut reader: impl Read) -> Option<(u32, u32)> {
 
     match start.get(..4)? {
         [0x89, b'P', b'N', b'G'] => Some((big_endian(&start, 16, 4)?, big_endian(&start, 20, 4)?)),
+        [b'B', b'M', ..] => bitmap_size(&start),
         [b'G', b'I', b'F', b'8'] => {
             Some((little_endian(&start, 6, 2)?, little_endian(&start, 8, 2)?))
         }
         [0xff, 0xd8, ..] => jpeg_size(start[2..].chain(reader)),
         [b'R', b'I', b'F', b'F'] if start.get(8..12)? == b"WEBP" => webp_size(&start),
+        _ if start.get(4..8) == Some(b"ftyp") => {
+            reader.take(64 * 1024 * 1024).read_to_end(&mut start).ok()?;
+            crate::platform::pixel_size(&start)
+        }
+        _ if start.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'<')
+            || start.starts_with(&[0xef, 0xbb, 0xbf]) =>
+        {
+            reader.take(8 * 1024 * 1024).read_to_end(&mut start).ok()?;
+            let doc = roxmltree::Document::parse(std::str::from_utf8(&start).ok()?).ok()?;
+            let root = doc.root_element();
+            if root.tag_name().name() != "svg" {
+                return None;
+            }
+            let (width, height) = crate::tree::svg_size(root).unwrap_or((300.0, 150.0));
+            Some((width.ceil() as u32, height.ceil() as u32))
+        }
         _ => None,
     }
 }
@@ -32,6 +49,20 @@ fn little_endian(bytes: &[u8], at: usize, length: usize) -> Option<u32> {
             .rev()
             .fold(0, |value, &byte| value << 8 | byte as u32),
     )
+}
+
+fn bitmap_size(start: &[u8]) -> Option<(u32, u32)> {
+    let (width, height) = match little_endian(start, 14, 4)? {
+        12 => (little_endian(start, 18, 2)?, little_endian(start, 20, 2)?),
+        40.. => {
+            let width = little_endian(start, 18, 4)?;
+            let height = little_endian(start, 22, 4)? as i32;
+            (width, height.unsigned_abs())
+        }
+        _ => return None,
+    };
+    let valid = 1..=i32::MAX as u32;
+    (valid.contains(&width) && valid.contains(&height)).then_some((width, height))
 }
 
 fn webp_size(start: &[u8]) -> Option<(u32, u32)> {
@@ -94,12 +125,25 @@ mod tests {
     use super::read_image_size;
 
     #[test]
+    fn top_down_bitmaps_have_a_positive_height() {
+        let mut bytes = [0; 54];
+        bytes[..2].copy_from_slice(b"BM");
+        bytes[14..18].copy_from_slice(&40_u32.to_le_bytes());
+        bytes[18..22].copy_from_slice(&31_i32.to_le_bytes());
+        bytes[22..26].copy_from_slice(&(-17_i32).to_le_bytes());
+        bytes[26..28].copy_from_slice(&1_u16.to_le_bytes());
+        bytes[28..30].copy_from_slice(&24_u16.to_le_bytes());
+        assert_eq!(read_image_size(&bytes[..]), Some((31, 17)));
+    }
+
+    #[test]
     fn image_sizes_match_the_decoder() {
         let image = RgbImage::new(37, 21);
         for format in [
             ImageFormat::Png,
             ImageFormat::Jpeg,
             ImageFormat::Gif,
+            ImageFormat::Bmp,
             ImageFormat::WebP,
         ] {
             let mut bytes = Cursor::new(Vec::new());

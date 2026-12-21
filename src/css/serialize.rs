@@ -1103,6 +1103,7 @@ generic_write!(
     ContainerType,
     TextAlignLast,
     BreakInside,
+    BreakBefore,
     BreakAfter,
     VerticalAlign,
     Content

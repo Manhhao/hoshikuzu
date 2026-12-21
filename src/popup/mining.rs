@@ -250,7 +250,7 @@ impl<'a> Mining<'a> {
             .map(|glossary| {
                 (
                     glossary.dictionary.as_str(),
-                    serde_json::from_str(&glossary.content).unwrap(),
+                    serde_json::from_str(&glossary.content).unwrap_or_default(),
                 )
             })
             .collect();
@@ -315,8 +315,8 @@ impl<'a> Mining<'a> {
     fn glossary(&self, dictionary: &str, content: &Value, media: &[DictionaryMedia]) -> String {
         let items: Vec<String> = content
             .as_array()
-            .unwrap()
-            .iter()
+            .into_iter()
+            .flatten()
             .map(|entry| self.format_glossary(dictionary, entry, media))
             .collect();
 

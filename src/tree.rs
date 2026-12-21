@@ -143,16 +143,19 @@ pub struct BlockBox {
 #[derive(Debug)]
 pub struct TreeImage {
     pub path: String,
+    pub alt: Option<Box<str>>,
+    pub embedded: Option<Box<[u8]>>,
     pub offset: u32,
     pub width: f32,
     pub height: f32,
     pub is_svg: bool,
     pub is_illustration: bool,
     pub is_gaiji: bool,
+    pub in_text: bool,
 }
 
 impl TreeImage {
-    pub(crate) fn is_inline(&self) -> bool {
+    pub fn is_inline(&self) -> bool {
         !self.is_illustration && !self.is_svg
     }
 }
@@ -325,6 +328,12 @@ pub trait Resources {
     fn image_size(&mut self, path: &str) -> Option<(u32, u32)>;
 }
 
+pub struct EmbeddedImage {
+    pub extension: &'static str,
+    pub bytes: Box<[u8]>,
+    pub size: (f32, f32),
+}
+
 pub trait DocumentNode<'a>: Copy {
     fn tag(self) -> &'a str;
     fn is_element(self) -> bool;
@@ -337,16 +346,43 @@ pub trait DocumentNode<'a>: Copy {
     fn parent(self) -> Option<Self>;
     fn children(self) -> impl Iterator<Item = Self>;
 
+    fn in_text(self) -> bool {
+        false
+    }
+
+    fn wrapped_image(self) -> Option<&'a str> {
+        None
+    }
+
+    fn embedded_image(self, _href: Option<&str>) -> Option<EmbeddedImage> {
+        None
+    }
+
     fn outside_atom(self) -> Option<u32> {
         None
     }
 }
 
-fn find<'a, N: DocumentNode<'a>>(node: N, tag: &str) -> Option<N> {
-    if node.tag() == tag {
-        return Some(node);
+pub(crate) fn svg_size<'a>(node: impl DocumentNode<'a>) -> Option<(f32, f32)> {
+    let length = |name| {
+        let s = node.attribute(name)?.trim();
+        s.strip_suffix("px")
+            .unwrap_or(s)
+            .parse::<f32>()
+            .ok()
+            .filter(|n| n.is_finite() && *n > 0.0)
+    };
+    if let (Some(w), Some(h)) = (length("width"), length("height")) {
+        return Some((w, h));
     }
-    node.children().find_map(|child| find(child, tag))
+    let mut values = node
+        .attribute("viewBox")?
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|part| !part.is_empty())
+        .skip(2);
+    let w = values.next()?.parse::<f32>().ok()?;
+    let h = values.next()?.parse::<f32>().ok()?;
+    (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
 }
 
 fn push_base<'a, N: DocumentNode<'a>>(node: N, out: &mut String) {
@@ -449,6 +485,15 @@ impl<'a, 's, N: DocumentNode<'s>> TreeBuilder<'a, N> {
         }
 
         self.flush(&mut root.children);
+        if !self.has_text
+            && let [image] = self.tree.images.as_mut_slice()
+            && image.width == 0.0
+            && image.height == 0.0
+            && image.alt.as_deref() == Some("")
+        {
+            image.width = style.font_size;
+            image.height = style.font_size;
+        }
         self.tree.is_image_page =
             self.block_image_count == 1 && !self.has_text && html.tag() != "svg";
         self.tree.root = Some(root);
@@ -632,11 +677,14 @@ impl<'a, 's, N: DocumentNode<'s>> TreeBuilder<'a, N> {
 
     fn replaced_image(&mut self, node: N, tag: &str) -> Option<u32> {
         match tag {
-            "img" => self.image(node, node.attribute("src")),
-            "svg" => {
-                let href = find(node, "image").and_then(|image| image.local_attribute("href"));
-                self.image(node, href)
+            "img" => {
+                let source = node
+                    .attribute("src")
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| node.attribute("srcset")?.split_ascii_whitespace().next())?;
+                self.image(node, Some(source.trim_end_matches(',')))
             }
+            "svg" => self.image(node, node.wrapped_image()),
             _ => None,
         }
     }
@@ -855,53 +903,70 @@ impl<'a, 's, N: DocumentNode<'s>> TreeBuilder<'a, N> {
     }
 
     fn image(&mut self, node: N, href: Option<&str>) -> Option<u32> {
-        let path = resolve(self.path, href?);
         let style = (self.styler)(node, false);
-
-        let css_size = match (style.size[WIDTH as usize], style.size[HEIGHT as usize]) {
-            _ if node.attribute("alt") == Some("") && style.display != BoxDisplay::Block => {
-                Some((0.0, 0.0))
+        let (path, embedded, intrinsic) = match href {
+            Some(href)
+                if !href
+                    .get(..5)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("data:")) =>
+            {
+                let path = resolve(self.path, href);
+                let size = self
+                    .resources
+                    .image_size(&path)
+                    .map(|(w, h)| (w as f32, h as f32));
+                (path, None, size)
             }
-            (Some(Length::Px(width)), Some(Length::Px(height))) => Some((width, height)),
-            _ => None,
+            _ => {
+                let data = node.embedded_image(href)?;
+                let path = format!(
+                    "{}#{}.{}",
+                    self.path,
+                    (self.element_index)(node),
+                    data.extension
+                );
+                (path, Some(data.bytes), Some(data.size))
+            }
         };
 
-        let (mut width, mut height) = self
-            .resources
-            .image_size(&path)
-            .map(|(width, height)| (width as f32, height as f32))
-            .or_else(|| {
-                self.tree
-                    .unsupported
-                    .add(|| "image that could not be read".into());
-                css_size
-            })?;
-
-        if node.tag() == "svg" {
-            let view_box: Vec<f32> = node
-                .attribute("viewBox")
-                .unwrap_or("")
-                .split([' ', ','])
-                .filter_map(|value| value.parse().ok())
-                .collect();
-            if let [_, _, view_width, view_height] = view_box[..] {
-                (width, height) = (view_width, view_height);
+        let (width, height) = intrinsic.unwrap_or_else(|| {
+            self.tree
+                .unsupported
+                .add(|| "image that could not be read".into());
+            match (style.size[WIDTH as usize], style.size[HEIGHT as usize]) {
+                _ if node.attribute("alt") == Some("") && style.display != BoxDisplay::Block => {
+                    (0.0, 0.0)
+                }
+                (Some(Length::Px(width)), Some(Length::Px(height))) => (width, height),
+                _ => (style.font_size, style.font_size),
             }
-        }
+        });
+        let (width, height) = if node.tag() == "svg" {
+            svg_size(node).unwrap_or((width, height))
+        } else {
+            (width, height)
+        };
 
         let mut image = TreeImage {
             path,
+            embedded,
+            alt: node.attribute("alt").map(Box::from),
             offset: self.tree.text.len() as u32,
             width,
             height,
             is_svg: node.tag() == "svg",
             is_illustration: false,
-            is_gaiji: node
-                .attribute("class")
-                .is_some_and(|class| class.contains("gaiji")),
+            in_text: node.tag() == "img" && node.in_text(),
+            is_gaiji: node.attribute("class").is_some_and(|class| {
+                class
+                    .as_bytes()
+                    .windows(5)
+                    .any(|s| s.eq_ignore_ascii_case(b"gaiji"))
+            }),
         };
         let (used_width, used_height) = fit_image(&style, &image, None, None);
-        image.is_illustration = used_width.max(used_height) > ILLUSTRATION_EMS * style.font_size
+        image.is_illustration = !(image.is_gaiji && image.in_text)
+            && used_width.max(used_height) > ILLUSTRATION_EMS * style.font_size
             && used_width.min(used_height) > style.font_size;
         self.tree.images.push(image);
 

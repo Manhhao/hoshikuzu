@@ -150,7 +150,13 @@ mod tests {
         assert_eq!(sheet.imports, ["a.css"]);
         assert_eq!(
             sheet.font_faces,
-            [("mincho".into(), vec!["Hiragino Mincho".into()])]
+            [crate::css::sheet::FontFace {
+                family: "mincho".into(),
+                sources: vec![crate::css::sheet::FontSource::Local(
+                    "Hiragino Mincho".into()
+                )],
+                ..Default::default()
+            }]
         );
         assert!(has_size_limit);
         assert_eq!(properties(0), [Property::TextIndent, Property::Color]);

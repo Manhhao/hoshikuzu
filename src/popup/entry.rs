@@ -26,6 +26,13 @@ pub enum PopupAction {
     None,
 }
 
+pub struct MiningButton {
+    pub duplicate: bool,
+    pub failed: bool,
+    pub enabled: bool,
+    pub show_note: bool,
+}
+
 pub struct PopupEntry {
     pub(crate) document: PopupDocument,
     layout: PopupLayout,
@@ -162,6 +169,10 @@ impl PopupEntry {
                     .unwrap_or_default()
                     .into(),
             )
+        } else if let Some(image) = document.closest_with_class(element, "gloss-image-link")
+            && document.collapsed_image(image)
+        {
+            PopupAction::Toggle(image)
         } else if let Some(link) = self.link(element) {
             PopupAction::Link(link)
         } else if let Some(text) = hit.text
@@ -205,14 +216,33 @@ impl PopupEntry {
         else {
             return false;
         };
-        let previous = self.selected_summary();
-        let select = previous != Some(label) && self.dictionary(label).is_some();
+        let select = self.selected_summary() != Some(label) && self.dictionary(label).is_some();
+        self.select_summary(popup, shaper, select.then_some(label))
+    }
 
+    pub fn set_selected_dictionary(
+        &mut self,
+        popup: &Popup,
+        shaper: &mut Shaper,
+        name: Option<&str>,
+    ) -> bool {
+        let label = name.and_then(|name| {
+            (0..self.document.dom.nodes.len())
+                .find(|&id| self.document.tag(id) == "summary" && self.dictionary(id) == Some(name))
+        });
+        self.select_summary(popup, shaper, label)
+    }
+
+    fn select_summary(&mut self, popup: &Popup, shaper: &mut Shaper, label: Option<usize>) -> bool {
+        let previous = self.selected_summary();
+        if label == previous {
+            return false;
+        }
         self.update(popup, shaper, |document, popup| {
             if let Some(previous) = previous {
                 document.set_class(popup, previous, "selected", false);
             }
-            if select {
+            if let Some(label) = label {
                 document.set_class(popup, label, "selected", true);
             }
             true
@@ -241,6 +271,51 @@ impl PopupEntry {
 
     pub fn is_selectable_at(&self, x: f32, y: f32) -> bool {
         self.layout.is_selectable_at(&self.document, x, y)
+    }
+
+    pub fn set_mining_buttons(
+        &mut self,
+        popup: &Popup,
+        shaper: &mut Shaper,
+        buttons: &[MiningButton],
+    ) -> bool {
+        self.update(popup, shaper, |document, popup| {
+            let slots: Vec<_> = document
+                .elements_with_class("button-slot")
+                .filter_map(|id| {
+                    let index: usize = document.attribute(id, "data-slot-index")?.parse().ok()?;
+                    let note = document.attribute(id, "data-kind")? == "note";
+                    Some((id, note, buttons.get(index)?))
+                })
+                .collect();
+
+            let mut changed = false;
+            for (id, note, button) in slots {
+                let mut set = |name, value| {
+                    if document.attribute(id, name) != value {
+                        document.set_attribute(popup, id, name, value);
+                        changed = true;
+                    }
+                };
+                if note {
+                    set("hidden", (!button.show_note).then_some(""));
+                } else {
+                    let state = if button.failed {
+                        "error"
+                    } else if button.duplicate {
+                        "duplicate"
+                    } else {
+                        "default"
+                    };
+                    set("data-state", Some(state));
+                    set(
+                        "data-enabled",
+                        Some(if button.enabled { "true" } else { "false" }),
+                    );
+                }
+            }
+            changed
+        })
     }
 
     pub fn button_slots(&self) -> Vec<ButtonSlot> {

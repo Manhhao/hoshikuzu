@@ -937,4 +937,17 @@ mod tests {
         assert_eq!(frequency_harmonic_rank(&frequency_entries), "150");
         assert_eq!(frequency_harmonic_rank(&[]), "9999999");
     }
+
+    #[test]
+    fn malformed_glossaries_leave_other_definitions_available() {
+        let entry = LookupResult {
+            glossaries: vec![
+                glossary("A", "{"),
+                glossary("B", "null"),
+                glossary("C", r#"["word"]"#),
+            ],
+            ..LookupResult::default()
+        };
+        assert!(card_content(card(entry), None).glossary.contains("word"));
+    }
 }

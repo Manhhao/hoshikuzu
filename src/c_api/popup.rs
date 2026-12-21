@@ -7,7 +7,7 @@ use crate::popup::commands::{Files, apply_layer_opacity};
 use crate::popup::popup_shaper;
 use crate::popup::render;
 use crate::popup::{
-    CollapseMode, KanjiResult, LookupResult, Popup, PopupAction, PopupDefaults, PopupDocument,
+    CollapseMode, KanjiResult, LookupResult, MiningButton, Popup, PopupAction, PopupDefaults,
     PopupEntry, PopupLink, PopupSettings,
 };
 use crate::shape::Shaper;
@@ -222,19 +222,6 @@ fn record_entry(popup: &mut HoshikuzuPopup, entry: &PopupEntry) -> RecordedEntry
         _pictures: recorded.pictures,
         _image_files: recorded.image_files,
         slots,
-    }
-}
-
-fn update_entry(
-    popup: &mut HoshikuzuPopup,
-    entry: &mut HoshikuzuPopupEntry,
-    change: impl FnOnce(&mut PopupDocument, &Popup) -> bool,
-) {
-    if entry
-        .content
-        .update(&popup.popup, &mut popup.shaper, change)
-    {
-        entry.recorded = record_entry(popup, &entry.content);
     }
 }
 
@@ -681,62 +668,27 @@ pub unsafe extern "C" fn hoshikuzu_popup_entry_set_mining_states(
             super::slice_in(valid_format_flags, count),
         )
     };
-    let slots: Vec<(usize, String, usize)> = entry
-        .content
-        .document
-        .elements_with_class("button-slot")
-        .filter_map(|id| {
-            let kind = entry
-                .content
-                .document
-                .attribute(id, "data-kind")?
-                .to_string();
-            let slot_index = entry
-                .content
-                .document
-                .attribute(id, "data-slot-index")?
-                .parse::<usize>()
-                .ok()
-                .filter(|&slot_index| slot_index < count)?;
-            Some((id, kind, slot_index))
+    let buttons: Vec<_> = states
+        .iter()
+        .zip(valid_format_flags)
+        .map(|(&state, &valid)| {
+            let duplicate = state == HoshikuzuMiningState::Duplicate;
+            let failed = state == HoshikuzuMiningState::Failed;
+            MiningButton {
+                duplicate,
+                failed,
+                enabled: !failed && valid && (!duplicate || allow_dupes),
+                show_note: duplicate && !disable_show_notes,
+            }
         })
         .collect();
 
-    update_entry(popup, entry, |document, popup| {
-        let mut changed = false;
-        for (id, kind, slot_index) in slots {
-            let (state, is_duplicate) = (
-                states[slot_index],
-                states[slot_index] == HoshikuzuMiningState::Duplicate,
-            );
-            match kind.as_str() {
-                "mine" => {
-                    let state_name = match state {
-                        HoshikuzuMiningState::Duplicate => "duplicate",
-                        HoshikuzuMiningState::Failed => "error",
-                        _ => "default",
-                    };
-                    let enabled = state != HoshikuzuMiningState::Failed
-                        && valid_format_flags[slot_index]
-                        && (!is_duplicate || allow_dupes);
-                    changed |= document.set_attribute(popup, id, "data-state", Some(state_name));
-                    changed |= document.set_attribute(
-                        popup,
-                        id,
-                        "data-enabled",
-                        Some(&enabled.to_string()),
-                    );
-                }
-                "note" => {
-                    let hidden = (!is_duplicate || disable_show_notes).then_some("");
-                    changed |= document.attribute(id, "hidden").is_some() != hidden.is_some();
-                    changed |= document.set_attribute(popup, id, "hidden", hidden);
-                }
-                _ => {}
-            }
-        }
-        changed
-    });
+    if entry
+        .content
+        .set_mining_buttons(&popup.popup, &mut popup.shaper, &buttons)
+    {
+        entry.recorded = record_entry(popup, &entry.content);
+    }
 }
 
 #[cfg(feature = "anki")]

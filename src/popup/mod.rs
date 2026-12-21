@@ -8,13 +8,14 @@ mod entry;
 pub use entry::PopupDocument;
 #[cfg(not(feature = "tools"))]
 pub(crate) use entry::PopupDocument;
-pub use entry::{PopupAction, PopupEntry};
+pub use entry::{MiningButton, PopupAction, PopupEntry};
 pub use layout::{ElementHit, PopupScan, TextHit, popup_shaper};
 #[cfg(feature = "tools")]
 pub mod layout;
 #[cfg(not(feature = "tools"))]
 pub(crate) mod layout;
 pub mod mining;
+pub mod record;
 pub mod render;
 mod svg;
 mod taffy_style;
@@ -524,11 +525,26 @@ impl PopupDocument {
         self.toggled.push(row);
     }
 
+    fn collapsed_image(&self, link: usize) -> bool {
+        self.attribute(link, "data-collapsed") == Some("true")
+            || (self.attribute(link, "data-collapsible") == Some("true")
+                && self.dom.nodes[0].first_child.is_some_and(|root| {
+                    self.attribute(root, "data-glossary-layout-mode") == Some("compact")
+                }))
+    }
+
     pub fn toggle(&mut self, popup: &Popup, element: usize) {
+        if element >= self.dom.nodes.len() {
+            return;
+        }
         if self.tag(element) == "details" {
             self.toggle_details(popup, element);
         } else if self.has_class(element, "frequency-toggle") {
             self.toggle_frequencies(popup, element);
+        } else if self.has_class(element, "gloss-image-link") && self.collapsed_image(element) {
+            let open = (!self.dom.has_attribute(element, "data-expanded")).then_some("true");
+            self.set_attribute(popup, element, "data-expanded", open);
+            self.toggled.push(element);
         }
     }
 
@@ -925,7 +941,11 @@ mod tests {
         assert_eq!(svg(r#"width="1em" stroke-width="2""#), Some((300.0, 150.0)));
         assert_eq!(svg(r#"width="100%" height="10""#), Some((300.0, 10.0)));
 
-        for format in [image::ImageFormat::Png, image::ImageFormat::Gif] {
+        for format in [
+            image::ImageFormat::Png,
+            image::ImageFormat::Gif,
+            image::ImageFormat::Bmp,
+        ] {
             let mut bytes = Vec::new();
             image::RgbaImage::new(7, 3)
                 .write_to(&mut std::io::Cursor::new(&mut bytes), format)
@@ -1187,5 +1207,19 @@ mod tests {
             [1, 2, 3, 255]
         );
         assert!(entry_document.set_hover(&popup, None));
+    }
+
+    #[test]
+    fn alternate_deinflections_have_separate_tag_rows() {
+        let popup = Popup::new((360.0, 500.0), 2.0, &defaults());
+        let entry = serde_json::from_str(
+            r#"{"deinflectionTraceRows":[[{"name":"A"},{"name":"B"}],[{"name":"C"}]]}"#,
+        )
+        .unwrap();
+        let document = popup.styled_entry(&entry, 0, 360.0);
+        let tags: Vec<_> = document.elements_with_class("deinflection-tag").collect();
+        assert_eq!(tags.len(), 3);
+        assert_eq!(document.parent(tags[0]), document.parent(tags[1]));
+        assert_ne!(document.parent(tags[0]), document.parent(tags[2]));
     }
 }

@@ -241,7 +241,7 @@ impl DirectWriteRaster {
         &mut self,
         font_bytes: &FontBytes,
         index: u32,
-        weight: Option<f32>,
+        axes: &[crate::font::FontAxis],
     ) -> Option<IDWriteFontFace> {
         unsafe {
             let bytes = (**font_bytes).as_ref();
@@ -280,27 +280,26 @@ impl DirectWriteRaster {
                 )
                 .ok()?;
 
-            match weight {
-                Some(value) => {
-                    let resource = face
-                        .cast::<IDWriteFontFace5>()
-                        .ok()?
-                        .GetFontResource()
-                        .ok()?;
-                    resource
-                        .CreateFontFace(
-                            DWRITE_FONT_SIMULATIONS_NONE,
-                            &[DWRITE_FONT_AXIS_VALUE {
-                                axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,
-                                value,
-                            }],
-                        )
-                        .ok()?
-                        .cast()
-                        .ok()
-                }
-                None => Some(face),
+            if axes.is_empty() {
+                return Some(face);
             }
+            let resource = face
+                .cast::<IDWriteFontFace5>()
+                .ok()?
+                .GetFontResource()
+                .ok()?;
+            let values: Vec<_> = axes
+                .iter()
+                .map(|axis| DWRITE_FONT_AXIS_VALUE {
+                    axisTag: DWRITE_FONT_AXIS_TAG(u32::from_le_bytes(axis.tag)),
+                    value: axis.value(),
+                })
+                .collect();
+            resource
+                .CreateFontFace(DWRITE_FONT_SIMULATIONS_NONE, &values)
+                .ok()?
+                .cast()
+                .ok()
         }
     }
 }
@@ -316,7 +315,7 @@ impl GlyphRaster for DirectWriteRaster {
         self.outline.sync(fonts);
         for face in &fonts.faces[self.faces.len()..] {
             let loaded = self
-                .load_face(&face.bytes, face.index, face.weight)
+                .load_face(&face.bytes, face.index, &face.axes)
                 .map(|face| {
                     let tables = std::sync::Arc::new(FaceTables::read(&face));
                     (face, tables)
