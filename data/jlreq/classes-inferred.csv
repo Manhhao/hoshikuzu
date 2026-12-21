@@ -1,0 +1,64 @@
+class,first,last,char,name,reason,confidence
+cl-19,U+4E00,U+9FFF,,CJK Unified Ideographs,JLREQ A.19 puts all CJK ideographs in cl-19 but lists only non-ideographic members; ranges are ours,high
+cl-19,U+3400,U+4DBF,,CJK Unified Ideographs Extension A,as above,high
+cl-19,U+F900,U+FAFF,,CJK Compatibility Ideographs,as above,high
+cl-19,U+20000,U+2FFFF,,CJK Extensions B-F and Compatibility Supplement (plane 2),as above,high
+cl-19,U+30000,U+323AF,,CJK Extensions G-H (plane 3),as above,high
+cl-19,U+2E80,U+2FDF,,CJK Radicals Supplement and Kangxi Radicals,behave like ideographs; not in JLREQ,medium
+cl-11,U+1B132,U+1B132,𛄲,HIRAGANA LETTER SMALL KO,Small Kana Extension (Unicode 12+); postdates the JLREQ list,medium
+cl-11,U+1B150,U+1B152,,HIRAGANA LETTER SMALL WI / WE / WO,as above,medium
+cl-11,U+1B155,U+1B155,𛅕,KATAKANA LETTER SMALL KO,as above,medium
+cl-11,U+1B164,U+1B167,,KATAKANA LETTER SMALL WI / WE / WO / N,as above,medium
+cl-08,U+2015,U+2015,―,HORIZONTAL BAR,"JLREQ A.8 remark: some systems treat it like EM DASH; Japanese EPUBs commonly use U+2015 for the dash (――)",high
+cl-08,U+2500,U+2501,─,BOX DRAWINGS LIGHT AND HEAVY HORIZONTAL,"not in JLREQ's lists; Japanese EPUBs commonly use U+2500 for the dash (──), as they use U+2015",high
+cl-08,U+2E3A,U+2E3A,⸺,TWO-EM DASH,a pre-joined double dash; must not be broken,medium
+cl-08,U+2E3B,U+2E3B,⸻,THREE-EM DASH,as above,medium
+cl-08,U+22EF,U+22EF,⋯,MIDLINE HORIZONTAL ELLIPSIS,sometimes used in place of U+2026 in CJK text,low
+cl-09,U+3031,U+3032,〱〲,VERTICAL KANA REPEAT MARK (and voiced),single-character forms of the 〳〵 pair; not listed by JLREQ,low
+cl-03,U+FF5E,U+FF5E,～,FULLWIDTH TILDE,commonly substituted for U+301C WAVE DASH in text converted on Windows,high
+cl-03,U+2011,U+2011,‑,NON-BREAKING HYPHEN,hyphen variant,low
+cl-02,U+301E,U+301E,〞,DOUBLE PRIME QUOTATION MARK,often used in place of U+301F as the closing partner of U+301D,medium
+cl-01,U+FF08,U+FF08,（,FULLWIDTH LEFT PARENTHESIS,"JLREQ lists U+0028 but A (introductory note) says Japanese software uses the fullwidth compatibility form",high
+cl-02,U+FF09,U+FF09,）,FULLWIDTH RIGHT PARENTHESIS,as above,high
+cl-01,U+FF3B,U+FF3B,［,FULLWIDTH LEFT SQUARE BRACKET,as above,high
+cl-02,U+FF3D,U+FF3D,］,FULLWIDTH RIGHT SQUARE BRACKET,as above,high
+cl-01,U+FF5B,U+FF5B,｛,FULLWIDTH LEFT CURLY BRACKET,as above,high
+cl-02,U+FF5D,U+FF5D,｝,FULLWIDTH RIGHT CURLY BRACKET,as above,high
+cl-01,U+FF5F,U+FF5F,｟,FULLWIDTH LEFT WHITE PARENTHESIS,fullwidth form of listed U+2985,high
+cl-02,U+FF60,U+FF60,｠,FULLWIDTH RIGHT WHITE PARENTHESIS,fullwidth form of listed U+2986,high
+cl-01,U+FF62,U+FF62,｢,HALFWIDTH LEFT CORNER BRACKET,halfwidth form of U+300C,medium
+cl-02,U+FF63,U+FF63,｣,HALFWIDTH RIGHT CORNER BRACKET,halfwidth form of U+300D,medium
+cl-04,U+FF01,U+FF01,！,FULLWIDTH EXCLAMATION MARK,fullwidth form of listed U+0021,high
+cl-04,U+FF1F,U+FF1F,？,FULLWIDTH QUESTION MARK,fullwidth form of listed U+003F,high
+cl-05,U+FF1A,U+FF1A,：,FULLWIDTH COLON,fullwidth form of listed U+003A,high
+cl-05,U+FF1B,U+FF1B,；,FULLWIDTH SEMICOLON,fullwidth form of listed U+003B,high
+cl-05,U+FF65,U+FF65,･,HALFWIDTH KATAKANA MIDDLE DOT,halfwidth form of U+30FB,medium
+cl-06,U+FF0E,U+FF0E,．,FULLWIDTH FULL STOP,fullwidth form of listed U+002E,high
+cl-06,U+FF61,U+FF61,｡,HALFWIDTH IDEOGRAPHIC FULL STOP,halfwidth form of U+3002,medium
+cl-07,U+FF0C,U+FF0C,，,FULLWIDTH COMMA,fullwidth form of listed U+002C,high
+cl-07,U+FF64,U+FF64,､,HALFWIDTH IDEOGRAPHIC COMMA,halfwidth form of U+3001,medium
+cl-12,U+FF04,U+FF04,＄,FULLWIDTH DOLLAR SIGN,fullwidth form of listed U+0024,high
+cl-12,U+FF03,U+FF03,＃,FULLWIDTH NUMBER SIGN,fullwidth form of listed U+0023,high
+cl-12,U+FFE5,U+FFE5,￥,FULLWIDTH YEN SIGN,fullwidth form of listed U+00A5,high
+cl-12,U+FFE1,U+FFE1,￡,FULLWIDTH POUND SIGN,fullwidth form of listed U+00A3,high
+cl-13,U+FF05,U+FF05,％,FULLWIDTH PERCENT SIGN,fullwidth form of listed U+0025,high
+cl-13,U+FFE0,U+FFE0,￠,FULLWIDTH CENT SIGN,fullwidth form of listed U+00A2,high
+cl-17,U+FF1D,U+FF1D,＝,FULLWIDTH EQUALS SIGN,fullwidth form of listed U+003D,high
+cl-17,U+FF1C,U+FF1C,＜,FULLWIDTH LESS-THAN SIGN,fullwidth form of listed U+003C,high
+cl-17,U+FF1E,U+FF1E,＞,FULLWIDTH GREATER-THAN SIGN,fullwidth form of listed U+003E,high
+cl-18,U+FF0B,U+FF0B,＋,FULLWIDTH PLUS SIGN,fullwidth form of listed U+002B,high
+cl-18,U+FF0D,U+FF0D,－,FULLWIDTH HYPHEN-MINUS,usually a fullwidth minus in Japanese text,medium
+cl-19,U+FF06,U+FF06,＆,FULLWIDTH AMPERSAND,fullwidth form of listed U+0026,high
+cl-19,U+FF0A,U+FF0A,＊,FULLWIDTH ASTERISK,fullwidth form of listed U+002A,high
+cl-19,U+FF0F,U+FF0F,／,FULLWIDTH SOLIDUS,fullwidth form of listed U+002F,high
+cl-19,U+FF10,U+FF19,０-９,FULLWIDTH DIGITS,"fullwidth digits; A.19 lists U+0030-0039 with a fullwidth glyph, and §3.2.4 puts full-width Western characters in cl-19",high
+cl-19,U+FF20,U+FF20,＠,FULLWIDTH COMMERCIAL AT,fullwidth form of listed U+0040,high
+cl-19,U+FF21,U+FF3A,Ａ-Ｚ,FULLWIDTH LATIN CAPITAL LETTERS,§3.2.4: full-width Latin letters are cl-19,high
+cl-19,U+FF3C,U+FF3C,＼,FULLWIDTH REVERSE SOLIDUS,fullwidth form of listed U+005C,high
+cl-19,U+FF41,U+FF5A,ａ-ｚ,FULLWIDTH LATIN SMALL LETTERS,§3.2.4: full-width Latin letters are cl-19,high
+cl-19,U+FF5C,U+FF5C,｜,FULLWIDTH VERTICAL LINE,fullwidth form of listed U+007C,high
+cl-19,U+FFE3,U+FFE3,￣,FULLWIDTH MACRON,fullwidth symbol,low
+cl-16,U+FF66,U+FF66,ｦ,HALFWIDTH KATAKANA LETTER WO,"halfwidth katakana are rare in books; if seen, treat as katakana",low
+cl-16,U+FF71,U+FF9D,ｱ-ﾝ,HALFWIDTH KATAKANA LETTERS,see above,low
+cl-11,U+FF67,U+FF6F,ｧ-ｯ,HALFWIDTH KATAKANA SMALL LETTERS,see above,low
+cl-10,U+FF70,U+FF70,ｰ,HALFWIDTH KATAKANA-HIRAGANA PROLONGED SOUND MARK,halfwidth form of U+30FC,low

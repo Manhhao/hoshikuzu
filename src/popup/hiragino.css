@@ -1,0 +1,33 @@
+.frequency-dict-label,
+.frequency-values,
+.deinflection-tag,
+.expr-tag,
+.pitch-dict-label,
+.dict-label,
+.glossary-group > div[data-dictionary] .glossary-tag {
+    --lift: round(max(0px, 1.5px - 0.06em), 1px / 64);
+}
+
+.dict-label {
+    padding-top: var(--lift);
+    margin-bottom: calc(-1 * var(--lift));
+}
+
+.frequency-dict-label,
+.frequency-values {
+    padding-top: calc(4px * var(--popup-scale) + var(--lift));
+    padding-bottom: calc(4px * var(--popup-scale) - var(--lift));
+}
+
+.deinflection-tag,
+.expr-tag,
+.pitch-dict-label,
+.glossary-group > div[data-dictionary] .glossary-tag {
+    padding-top: calc(2px * var(--popup-scale) + var(--lift));
+    padding-bottom: calc(2px * var(--popup-scale) - var(--lift));
+}
+
+.glossary-group > div[data-dictionary] .glossary-tag {
+    margin-top: calc(-1 * var(--lift));
+    margin-bottom: var(--lift);
+}

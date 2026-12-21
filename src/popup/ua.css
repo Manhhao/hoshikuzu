@@ -1,0 +1,39 @@
+html, body, div, p, hr, ul, ol, dl, dd, dt, blockquote, center, details, summary, address, figure, figcaption, header, footer, main, nav, section, article, aside, pre { display: block; }
+head, style, script, title, meta, link, template, rp, [hidden] { display: none; }
+body { margin: 8px; }
+p { margin-block: 1em; }
+blockquote { margin-block: 1em; margin-inline: 40px; }
+pre { font-family: monospace; white-space: pre; margin-block: 1em; }
+ul { list-style-type: disc; margin-block: 1em; padding-inline-start: 40px; }
+ol { list-style-type: decimal; margin-block: 1em; padding-inline-start: 40px; }
+li { display: list-item; text-align: match-parent; }
+ul ul, ol ul { list-style-type: circle; }
+ol ol ul, ol ul ul, ul ol ul, ul ul ul { list-style-type: square; }
+ol ol, ol ul, ul ol, ul ul { margin-block: 0; }
+dl { margin-block: 1em; }
+dd { margin-inline-start: 40px; }
+table { display: table; border-collapse: separate; border-spacing: 2px; box-sizing: border-box; text-indent: initial; }
+caption { display: table-caption; text-align: center; }
+thead { display: table-header-group; vertical-align: middle; border-color: inherit; }
+tbody { display: table-row-group; vertical-align: middle; border-color: inherit; }
+tfoot { display: table-footer-group; vertical-align: middle; border-color: inherit; }
+tr { display: table-row; vertical-align: inherit; border-color: inherit; }
+table > tr { vertical-align: middle; }
+td, th { display: table-cell; vertical-align: inherit; padding: 1px; }
+th { font-weight: bold; text-align: -moz-center-or-inherit; }
+hr { color: gray; border-style: inset; border-width: 1px; margin: 0.5em auto; overflow: hidden; }
+b, strong { font-weight: bolder; }
+i, cite, em, var, address, dfn { font-style: italic; }
+u, ins { text-decoration: underline; }
+s, strike, del { text-decoration: line-through; }
+small { font-size: smaller; }
+big { font-size: larger; }
+sub { vertical-align: sub; font-size: smaller; }
+sup { vertical-align: super; font-size: smaller; }
+a:any-link { color: #0000ee; text-decoration: underline; cursor: pointer; }
+ruby { display: ruby; }
+ruby, rt { text-indent: 0; }
+ruby > rt { display: ruby-text; font-size: -webkit-ruby-text; text-align: start; line-height: normal; text-emphasis: none; }
+ruby > :not(rb, rbc, ruby) { white-space: nowrap; }
+details > summary:first-of-type { display: list-item; list-style: disclosure-open inside; }
+details:not([open]) > summary:first-of-type { list-style-type: disclosure-closed; }

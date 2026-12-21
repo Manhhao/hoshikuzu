@@ -1,0 +1,15 @@
+language = "C"
+include_guard = "HOSHIKUZU_H"
+usize_is_size_t = true
+cpp_compat = true
+
+[export]
+include = ["HoshikuzuFurigana", "HoshikuzuShape"]
+
+[enum]
+prefix_with_name = true
+
+[defines]
+"feature = books" = "HOSHIKUZU_BOOKS"
+"feature = popup" = "HOSHIKUZU_POPUP"
+"feature = anki" = "HOSHIKUZU_ANKI"
