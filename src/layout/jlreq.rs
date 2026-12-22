@@ -286,8 +286,9 @@ pub fn can_break(pair: &Pair, kinsoku: Kinsoku) -> bool {
 
     let relaxed = |class, ch| {
         class == HYPHEN
-            || match kinsoku {
-                Kinsoku::Newspaper => matches!(
+            || matches!(ch, '・' | '%' | '％')
+            || (kinsoku == Kinsoku::Newspaper
+                && matches!(
                     class,
                     DIVIDING_PUNCTUATION
                         | MIDDLE_DOT
@@ -296,9 +297,7 @@ pub fn can_break(pair: &Pair, kinsoku: Kinsoku) -> bool {
                         | SMALL_KANA
                         | PREFIXED_ABBREVIATION
                         | POSTFIXED_ABBREVIATION
-                ),
-                _ => matches!(ch, '・' | '%' | '％'),
-            }
+                ))
     };
     relaxed(before, pair.before_char) || relaxed(after, pair.after_char)
 }
@@ -847,6 +846,7 @@ fn overhang_limit(
     }
 
     if options.overhang == Overhang::HalfRuby
+        && neighbor.first_char != crate::tree::OBJECT_REPLACEMENT
         && matches!(
             neighbor.class,
             IDEOGRAPH | HIRAGANA | KATAKANA | PROLONGED_SOUND_MARK | SMALL_KANA
@@ -2760,6 +2760,23 @@ mod tests {
             &[lines[0].pens[2] - lines[0].pens[1], lines[0].width],
             &[1.0, 5.5],
         );
+    }
+
+    #[test]
+    fn newspaper_allows_the_same_percent_suffixes_as_loose() {
+        let pair = |after_char| Pair {
+            before: WESTERN,
+            after: WESTERN,
+            before_char: '5',
+            after_char,
+            same_complex: false,
+            can_break_before: false,
+        };
+        for level in [Kinsoku::Loose, Kinsoku::Newspaper] {
+            assert!(can_break(&pair('%'), level));
+            assert!(!can_break(&pair('a'), level));
+        }
+        assert!(!can_break(&pair('%'), Kinsoku::Strict));
     }
 
     #[test]

@@ -175,6 +175,8 @@ pub struct Face {
     pub is_hiragino: bool,
     pub is_cjk: bool,
     pub postscript_name: Option<Box<str>>,
+    #[cfg(target_vendor = "apple")]
+    pub(crate) tracks_size: bool,
     primary_name: Box<str>,
 }
 
@@ -258,10 +260,12 @@ pub struct Fonts {
     sources: SourceCache,
     blobs: FxHashMap<u64, FontBytes>,
     paths: FxHashMap<u64, Arc<Path>>,
-    instances: FxHashMap<u64, Vec<([u8; 4], f32)>>,
+    pub(crate) instances: FxHashMap<u64, Vec<([u8; 4], f32)>>,
+    #[cfg(any(feature = "books", feature = "popup"))]
+    pub(crate) svg: crate::svg::SvgFonts,
     mincho: &'static str,
     gothic: &'static str,
-    has_system_fonts: bool,
+    pub(crate) has_system_fonts: bool,
     registered: Vec<String>,
     added_files: Vec<(String, Option<String>)>,
 }
@@ -313,6 +317,8 @@ impl Fonts {
     }
 
     fn register_file(&mut self, file: Blob<u8>) {
+        #[cfg(any(feature = "books", feature = "popup"))]
+        self.svg.add(&file, None);
         let families = self.collection.register_fonts(file, None);
         for (id, _) in families {
             if let Some(name) = self.collection.family_name(id) {
@@ -355,6 +361,8 @@ impl Fonts {
         if !axes.is_empty() {
             self.instances.insert(file.id(), axes.to_vec());
         }
+        #[cfg(any(feature = "books", feature = "popup"))]
+        self.svg.add(&file, Some(name));
         self.added_files
             .push((path.to_string(), Some(name.to_string())));
         self.collection.register_fonts(
@@ -399,6 +407,8 @@ impl Fonts {
             has_system_fonts: false,
             registered: Vec::new(),
             added_files: Vec::new(),
+            #[cfg(any(feature = "books", feature = "popup"))]
+            svg: Default::default(),
         }
     }
 
@@ -548,6 +558,12 @@ impl Fonts {
             .entry(blob.id())
             .or_insert_with(|| Arc::new(blob.clone()))
             .clone();
+        #[cfg(target_vendor = "apple")]
+        let (index, tracks_size) = if self.has_system_fonts {
+            platform::static_tracking((*bytes).as_ref(), index, postscript_name.as_deref(), weight)
+        } else {
+            (index, false)
+        };
         let font = Font::new(bytes.clone(), index)?;
 
         let settings = self
@@ -620,6 +636,8 @@ impl Fonts {
             ideographic_bottom,
             is_emboldened: weight >= 600 && face_weight < 600.0,
             weight: variable_weight,
+            #[cfg(target_vendor = "apple")]
+            tracks_size,
             axes,
             adjusts_ascent,
             is_hiragino,

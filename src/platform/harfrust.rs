@@ -25,11 +25,13 @@ type PlanKey = (
     Language,
 );
 
+type KernPlanKey = (FaceId, Option<Script>, bool, bool, Language);
+
 pub struct FontShaping {
     buffer: Buffer,
     language: Language,
     plans: FxHashMap<PlanKey, ShapePlan>,
-    kern_plans: FxHashMap<(FaceId, Option<Script>, bool, bool), ShapePlan>,
+    kern_plans: FxHashMap<KernPlanKey, ShapePlan>,
 }
 
 impl Default for FontShaping {
@@ -124,7 +126,11 @@ impl FontShaping {
         pair: &str,
         vertical: bool,
         _: Option<[u32; 2]>,
+        locale: Option<&str>,
     ) -> f32 {
+        let language = locale
+            .and_then(Language::new)
+            .unwrap_or_else(|| self.language.clone());
         let font = ShaperFont::new(&face.font);
         let mut widths = [0; 2];
         for (kern, width) in widths.iter_mut().enumerate() {
@@ -135,17 +141,17 @@ impl FontShaping {
             self.buffer.clear();
             self.buffer.push_str(pair);
             self.buffer.set_direction(Direction::LeftToRight);
-            self.buffer.set_language(Some(self.language.clone()));
+            self.buffer.set_language(Some(language.clone()));
             self.buffer.guess_segment_properties();
 
             let script = self.buffer.script();
-            let plan_key = (face_id, script, vertical, kern == 1);
+            let plan_key = (face_id, script, vertical, kern == 1, language.clone());
             let plan = self.kern_plans.entry(plan_key).or_insert_with(|| {
                 ShapePlan::new(
                     &face.font,
                     Direction::LeftToRight,
                     script,
-                    Some(&self.language),
+                    Some(&language),
                     &features,
                 )
             });

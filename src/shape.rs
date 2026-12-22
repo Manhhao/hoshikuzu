@@ -619,6 +619,8 @@ fn is_in_ranges(table: &[(u32, u32)], ch: char) -> bool {
     k < table.len() && table[k].0 <= code_point
 }
 
+type KernPair = (FaceId, char, char, bool, Option<Arc<str>>);
+
 pub struct Shaper {
     pub(crate) fonts: Fonts,
     pub vertical: bool,
@@ -629,7 +631,7 @@ pub struct Shaper {
     pub atom_sizes: Vec<(f32, f32)>,
     clusters: Vec<Cluster>,
     base_parts: Vec<(Range<u32>, u32)>,
-    kern_pairs: FxHashMap<(FaceId, char, char, bool), f32>,
+    kern_pairs: FxHashMap<KernPair, f32>,
     vertical_forms: FxHashMap<(FaceId, char), bool>,
     ideographic_advances: FxHashMap<(FaceId, u32), f32>,
     font_shaping: FontShaping,
@@ -1125,21 +1127,22 @@ impl Shaper {
             };
             let face = before.face;
 
-            let delta = match self.kern_pairs.get(&(face, first, second, self.vertical)) {
+            let style = &spans[before.span as usize].style;
+            let key = (face, first, second, self.vertical, style.locale.clone());
+            let delta = match self.kern_pairs.get(&key) {
                 Some(delta) => *delta,
                 None => {
                     let glyphs = (before.glyphs.len() == 1
                         && after.glyphs.len() == 1
-                        && spans[before.span as usize].style.numeric == FontVariantNumeric::NORMAL)
+                        && style.numeric == FontVariantNumeric::NORMAL)
                         .then(|| {
                             [
                                 paragraph.glyphs[before.glyphs.start as usize].id,
                                 paragraph.glyphs[after.glyphs.start as usize].id,
                             ]
                         });
-                    let delta = self.pair_kerning(face, pair, glyphs);
-                    self.kern_pairs
-                        .insert((face, first, second, self.vertical), delta);
+                    let delta = self.pair_kerning(face, pair, glyphs, style.locale.as_deref());
+                    self.kern_pairs.insert(key, delta);
                     delta
                 }
             };
@@ -1148,7 +1151,13 @@ impl Shaper {
         }
     }
 
-    fn pair_kerning(&mut self, face: FaceId, pair: &str, glyphs: Option<[u32; 2]>) -> f32 {
+    fn pair_kerning(
+        &mut self,
+        face: FaceId,
+        pair: &str,
+        glyphs: Option<[u32; 2]>,
+        locale: Option<&str>,
+    ) -> f32 {
         let timer = Stats::start();
         let kerning = self.font_shaping.pair_kerning(
             &self.fonts.faces[face as usize],
@@ -1156,6 +1165,7 @@ impl Shaper {
             pair,
             self.vertical,
             glyphs,
+            locale,
         );
         self.stats.stop(Stage::FontShaping, timer);
 

@@ -80,7 +80,7 @@ const ENTITIES: &[(&str, char)] = &[
 ];
 
 pub fn replace_entities(text: &str) -> Cow<'_, str> {
-    entities(text, Destination::Xml)
+    chapter_text::markup(text, Destination::Xml)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -145,7 +145,19 @@ fn entities(text: &str, destination: Destination) -> Cow<'_, str> {
             });
             continue;
         };
-        if destination == Destination::Xml {
+        if destination == Destination::Xml
+            && name.starts_with('#')
+            && ch != char::REPLACEMENT_CHARACTER
+        {
+            out.push_str("&#");
+            if let Some(hex) = name.strip_prefix("#X") {
+                out.push('x');
+                out.push_str(hex);
+            } else {
+                out.push_str(&name[1..]);
+            }
+            out.push(';');
+        } else if destination == Destination::Xml {
             match ch {
                 '&' => out.push_str("&amp;"),
                 '<' => out.push_str("&lt;"),
@@ -561,7 +573,14 @@ impl Book {
             return Some(image::DynamicImage::ImageLuma8(pixels));
         }
 
-        let pixels = if bytes.get(4..8) == Some(b"ftyp") {
+        let pixels = if tree
+            .image(image)?
+            .path
+            .to_ascii_lowercase()
+            .ends_with(".svg")
+        {
+            crate::svg::decode(&bytes)?
+        } else if bytes.get(4..8) == Some(b"ftyp") {
             crate::platform::decode_image(&bytes)?
         } else {
             image::load_from_memory(&bytes).ok()?.to_rgba8()
@@ -574,7 +593,7 @@ impl Book {
         spine_index: usize,
         fonts: &mut Fonts,
     ) -> Option<LoadedSpineItem> {
-        let path = self.spine[spine_index].clone();
+        let path = self.spine.get(spine_index)?.clone();
         let timer = Stats::start();
 
         if self.last_text.0 != spine_index {
@@ -793,20 +812,25 @@ impl<'a> tree::DocumentNode<'a> for Node<'a, '_> {
         Node::attribute(&self, name)
     }
 
-    fn in_text(self) -> bool {
-        self.ancestors()
-            .skip(1)
-            .find(|node| {
-                matches!(
-                    node.tag_name().name(),
-                    "p" | "li" | "dt" | "dd" | "blockquote" | "div" | "body"
-                )
-            })
-            .is_some_and(|node| {
-                node.descendants().any(|descendant| {
-                    descendant.is_text() && descendant.text().is_some_and(|s| !s.trim().is_empty())
-                })
-            })
+    fn in_text(self, mut inline: impl FnMut(Self) -> bool) -> bool {
+        for node in self.ancestors().filter(Node::is_element) {
+            if node != self && !inline(node) {
+                break;
+            }
+            for siblings in [node.prev_siblings(), node.next_siblings()] {
+                for sibling in siblings.skip(1) {
+                    if sibling.is_element() && !inline(sibling) {
+                        break;
+                    }
+                    if sibling.descendants().any(|n| {
+                        n.is_text() && n.text().is_some_and(|text| !text.trim().is_empty())
+                    }) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn wrapped_image(self) -> Option<&'a str> {

@@ -65,6 +65,15 @@ pub(super) struct DocumentFonts<'a> {
     families: FxHashMap<&'a str, Vec<(&'a str, &'a FontFace)>>,
 }
 
+fn weight_order(requested: u16, weight: u16) -> (u8, u16) {
+    let group = match requested {
+        ..400 => u8::from(weight > requested),
+        400..=500 if weight > 500 => 2,
+        _ => u8::from(weight < requested),
+    };
+    (group, weight.abs_diff(requested))
+}
+
 impl<'a> DocumentFonts<'a> {
     pub fn new(path: &'a str, sheets: impl Iterator<Item = &'a Arc<BookSheet>>) -> Self {
         let mut result = Self::default();
@@ -93,7 +102,7 @@ impl<'a> DocumentFonts<'a> {
             choices.sort_by_key(|(_, face)| {
                 (
                     face.italic != style.italic,
-                    face.weight.unwrap_or(400).abs_diff(style.weight),
+                    weight_order(style.weight, face.weight.unwrap_or(400)),
                 )
             });
             let family = choices.into_iter().find_map(|(base, face)| {

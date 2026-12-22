@@ -53,6 +53,45 @@ impl PopupDocument {
         true
     }
 
+    fn group_element(&self, name: &[usize], path: &[usize]) -> Option<usize> {
+        let group = self.elements_with_class("glossary-group").find(|&n| {
+            self.attribute(n, "data-dictionary")
+                .is_some_and(|dictionary| {
+                    dictionary.bytes().map(usize::from).eq(name.iter().copied())
+                })
+        })?;
+        path.iter()
+            .rev()
+            .try_fold(group, |parent, &index| self.children(parent).nth(index))
+    }
+
+    fn record_group_toggle(&mut self, mut element: usize) {
+        let Some(group) = self.closest_with_class(element, "glossary-group") else {
+            return;
+        };
+        let Some(name) = self.dom.nodes[group]
+            .element()
+            .unwrap()
+            .attribute("data-dictionary")
+        else {
+            return;
+        };
+        *self.toggled.last_mut().unwrap() = DICTIONARY_NAME + name.len();
+        self.toggled.extend(name.bytes().map(usize::from));
+        let depth = self.toggled.len();
+        self.toggled.push(0);
+        while element != group {
+            let parent = self.parent(element).unwrap();
+            let index = self
+                .children(parent)
+                .position(|child| child == element)
+                .unwrap();
+            self.toggled.push(index);
+            self.toggled[depth] += 1;
+            element = parent;
+        }
+    }
+
     pub fn toggle_details(&mut self, popup: &Popup, details: usize) {
         if let Some(group) = self.dictionaries.folded.remove(&details) {
             popup
@@ -83,6 +122,8 @@ pub struct MiningButton {
     pub enabled: bool,
     pub show_note: bool,
 }
+
+const DICTIONARY_NAME: usize = 1 << 30;
 
 pub struct PopupEntry {
     pub(crate) document: PopupDocument,
@@ -130,7 +171,10 @@ impl PopupEntry {
         first_only: bool,
     ) -> Self {
         let settings = &popup.settings;
-        if !settings.custom_css.is_empty() || settings.two_column_layout {
+        if popup.base_needs_full_tree
+            || !settings.custom_css.is_empty()
+            || settings.two_column_layout
+        {
             return Self::open(popup, shaper, &result, index, width);
         }
 
@@ -234,11 +278,37 @@ impl PopupEntry {
 
     pub fn toggle(&mut self, popup: &Popup, shaper: &mut Shaper, elements: &[usize]) {
         self.update(popup, shaper, |document, popup| {
-            document.append_dictionaries(popup);
-            for &element in elements {
+            let mut changed = document.append_dictionaries(popup);
+            let mut ids = elements;
+            while let Some((&id, tail)) = ids.split_first() {
+                ids = tail;
+                let element = if let Some(len) = id.checked_sub(DICTIONARY_NAME) {
+                    let Some((name, rest)) = ids.split_at_checked(len) else {
+                        break;
+                    };
+                    let Some((&depth, rest)) = rest.split_first() else {
+                        break;
+                    };
+                    let Some((path, rest)) = rest.split_at_checked(depth) else {
+                        break;
+                    };
+                    ids = rest;
+                    let Some(element) = document.group_element(name, path) else {
+                        continue;
+                    };
+                    element
+                } else {
+                    id
+                };
+                let count = document.toggled.len();
                 document.toggle(popup, element);
+                if document.toggled.len() == count {
+                    continue;
+                }
+                document.record_group_toggle(element);
+                changed = true;
             }
-            true
+            changed
         });
     }
 

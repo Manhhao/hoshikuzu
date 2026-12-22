@@ -108,11 +108,10 @@ fn inline_style(text: &str) -> String {
         .join(" ")
 }
 
-fn glossary_labels(glossaries: &[GlossaryEntry]) -> Vec<String> {
+fn glossary_labels<'a>(glossaries: impl Iterator<Item = &'a GlossaryEntry>) -> Vec<String> {
     let mut previous: Option<(&str, Vec<&str>)> = None;
 
     glossaries
-        .iter()
         .map(|glossary| {
             let dictionary = glossary.dictionary.as_str();
             let mut parts_of_speech: Vec<&str> = parse_tags(&glossary.definition_tags)
@@ -245,17 +244,15 @@ impl<'a> Mining<'a> {
         &self,
         glossaries: &[GlossaryEntry],
     ) -> (String, Vec<(String, String)>, Vec<DictionaryMedia>) {
-        let definitions: Vec<(&str, Value)> = glossaries
+        let definitions: Vec<_> = glossaries
             .iter()
-            .map(|glossary| {
-                (
-                    glossary.dictionary.as_str(),
-                    serde_json::from_str(&glossary.content).unwrap_or_default(),
-                )
+            .filter_map(|glossary| {
+                let content: Value = serde_json::from_str(&glossary.content).ok()?;
+                (!content.as_array()?.is_empty()).then_some((glossary, content))
             })
             .collect();
         let mut media = Vec::new();
-        for (dictionary, content) in definitions.iter().filter(|_| self.collects_media) {
+        for (glossary, content) in definitions.iter().filter(|_| self.collects_media) {
             let mut found = Vec::new();
             collect_paths(content, &mut found);
 
@@ -266,29 +263,30 @@ impl<'a> Mining<'a> {
                     path.rsplit('.').next().unwrap()
                 );
                 media.push(DictionaryMedia {
-                    dictionary: dictionary.to_string(),
+                    dictionary: glossary.dictionary.clone(),
                     path: path.to_string(),
                     filename,
                 });
             }
         }
 
-        let names = unique(definitions.iter().map(|definition| definition.0));
+        let names = unique(definitions.iter().map(|(g, _)| g.dictionary.as_str()));
         let styles: Vec<String> = names.iter().map(|name| self.scoped_css(name)).collect();
         let items: Vec<(&str, String)> = definitions
             .iter()
-            .zip(glossary_labels(glossaries))
-            .map(|((dictionary, content), label)| {
+            .zip(glossary_labels(definitions.iter().map(|(g, _)| *g)))
+            .map(|((glossary, content), label)| {
+                let dictionary = glossary.dictionary.as_str();
                 let mut html = format!(
                     "<li data-dictionary=\"{}\">{label}{}</li>",
                     escape_expression(dictionary),
                     self.glossary(dictionary, content, &media)
                 );
-                let style = &styles[names.iter().position(|name| name == dictionary).unwrap()];
+                let style = &styles[names.iter().position(|&name| name == dictionary).unwrap()];
                 if !style.is_empty() {
                     html += &format!("<style>{style}</style>");
                 }
-                (*dictionary, html)
+                (dictionary, html)
             })
             .collect();
         let wrap = |only: Option<&str>| {

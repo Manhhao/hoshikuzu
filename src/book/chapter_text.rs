@@ -14,25 +14,59 @@ pub fn readable_text(html: &str) -> String {
     entities(&remove_tags(&visible_markup(html)), Destination::Text).into_owned()
 }
 
-fn without_comments(html: &str) -> Cow<'_, str> {
-    if !html.contains("<!--") {
-        return Cow::Borrowed(html);
+pub(super) fn markup(html: &str, destination: Destination) -> Cow<'_, str> {
+    let xml = destination == Destination::Xml;
+    let ordinary = |s| {
+        if xml {
+            entities(s, Destination::Xml)
+        } else {
+            Cow::Borrowed(s)
+        }
+    };
+    if !html.contains("<!--") && !html.contains("<![CDATA[") {
+        return ordinary(html);
     }
     let mut text = String::with_capacity(html.len());
-    let mut rest = html;
-    while let Some((before, comment)) = rest.split_once("<!--") {
-        text.push_str(before);
-        let Some((_, after)) = comment.split_once("-->") else {
+    let mut at = 0;
+    for (start, _) in html.match_indices("<!") {
+        if start < at {
+            continue;
+        }
+        let section = &html[start..];
+        let (prefix, end) = if section.starts_with("<!--") {
+            ("<!--", "-->")
+        } else if section.starts_with("<![CDATA[") {
+            ("<![CDATA[", "]]>")
+        } else {
+            continue;
+        };
+        text.push_str(&ordinary(&html[at..start]));
+        let Some((content, rest)) = section[prefix.len()..].split_once(end) else {
+            if xml {
+                text.push_str(section);
+            }
             return Cow::Owned(text);
         };
-        rest = after;
+        at = html.len() - rest.len();
+        if xml {
+            text.push_str(&html[start..at]);
+        } else if end == "]]>" {
+            for ch in content.chars() {
+                match ch {
+                    '&' => text.push_str("&amp;"),
+                    '<' => text.push_str("&lt;"),
+                    '>' => text.push_str("&gt;"),
+                    _ => text.push(ch),
+                }
+            }
+        }
     }
-    text.push_str(rest);
+    text.push_str(&ordinary(&html[at..]));
     Cow::Owned(text)
 }
 
 pub fn visible_markup(html: &str) -> String {
-    let html = without_comments(html);
+    let html = markup(html, Destination::Text);
     let text = remove_elements(body(&html), &["rt", "rp"], false);
 
     remove_elements(&text, &["script", "style"], false)
@@ -110,7 +144,7 @@ pub fn source_offset(source: &str, characters: usize, selected: &str) -> usize {
         .take_while(|&ch| !is_counted(ch))
         .filter(|ch| !ch.is_whitespace())
         .count();
-    let source = without_comments(source);
+    let source = markup(source, Destination::Text);
     let text = remove_tags(&remove_elements(body(&source), &["rt", "rp"], true));
     let text: Vec<char> = entities(&text, Destination::Text).chars().collect();
     let first = text
@@ -141,6 +175,32 @@ mod tests {
         assert_eq!(counted_text(html), "前後");
         assert_eq!(source_offset(html, 1, "後"), 1);
         assert_eq!(readable_text("<body>前<!--以降"), "前");
+    }
+
+    #[test]
+    fn references_respect_xml_boundaries_and_cdata_is_literal_text() {
+        for (html, text) in [
+            ("<p>&#93;&#93;></p>", "]]>"),
+            ("<p><!-- &#45;&#45; -->字</p>", "字"),
+            (
+                "<p><![CDATA[&#65;<rt>字</rt><!--x-->]]></p>",
+                "&#65;<rt>字</rt><!--x-->",
+            ),
+            ("<p>&#x5d;]>&#0;&#x110000;</p>", "]]>��"),
+        ] {
+            let xml = super::super::replace_entities(html);
+            let doc = roxmltree::Document::parse(&xml).unwrap();
+            let body: String = doc
+                .descendants()
+                .filter(|n| n.is_text())
+                .filter_map(|n| n.text())
+                .collect();
+            assert_eq!(body, text);
+            assert_eq!(readable_text(html), text);
+        }
+        let source = "<p>前<![CDATA[&#65;]]>後</p>";
+        assert_eq!(counted_text(source), "前65後");
+        assert_eq!(source_offset(source, 3, "後"), 6);
     }
 
     #[test]

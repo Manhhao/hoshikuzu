@@ -77,6 +77,9 @@ pub(crate) enum Fallback {
     File(String, u32),
 }
 
+#[cfg(target_vendor = "apple")]
+pub(crate) use coretext::static_tracking;
+
 pub type ShapedGlyph = (u32, u32, [f32; 4]);
 
 #[derive(Clone, Copy)]

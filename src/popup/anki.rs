@@ -677,6 +677,37 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_definition_does_not_mask_the_first_usable_dictionary() {
+        let mut term = entry();
+        term.glossaries = vec![
+            glossary("A", "{"),
+            glossary("B", r#"["two"]"#),
+            glossary("B", &image("b.png")),
+        ];
+        term.glossaries[0].definition_tags = "wrong".into();
+        term.glossaries[1].definition_tags = "valid".into();
+        let context = FieldContext {
+            card: card_content(card(term), None),
+            dictionaries: [("A", "monolingual"), ("B", "bilingual")]
+                .into_iter()
+                .map(|(title, category)| TermDictionary {
+                    title: title.into(),
+                    category: category.into(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        for field in ["{glossary-first}", "{monolingual-definition-fallback}"] {
+            let value = context.fill(field);
+            assert!(value.contains("two"));
+            assert!(!value.contains("wrong"));
+        }
+        assert!(context.card.glossary.contains("valid"));
+        assert!(context.card.glossary.contains("hoshi_dict_0.png"));
+        assert!(!context.card.glossary.contains("dictionary=\"A\""));
+    }
+
+    #[test]
     fn fields_fill_placeholders_from_the_card_and_strip_glossary_headers() {
         let glossary = r#"<li data-dictionary="J"><i>(n, J)</i> 本</li>"#;
         let context = FieldContext {

@@ -1,14 +1,12 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::Arc;
 
 use kurbo::{Affine, BezPath, PathEl, Shape};
 use rustc_hash::FxHashMap;
 use skrifa::GlyphId;
 use skrifa::font::glyph::bitmap::{Origin as BitmapOrigin, Pixels};
-
-use usvg::fontdb;
 
 use crate::display;
 use crate::font::{FaceId, Fonts};
@@ -17,7 +15,7 @@ use crate::paint::{
     Canvas, Extend, GlyphKey, GlyphRaster, Gradient, GradientShape, ImagePaint, Mask,
     OutlineRaster, Paint, grey,
 };
-use crate::platform::{self, FONT_DIRECTORIES};
+use crate::platform;
 
 use super::commands::{
     Bullet, Command, Files, Fill, GradientFill, Layer, LayerFilter, Radii, RoundedRect, Segment,
@@ -27,9 +25,9 @@ use super::commands::{
 use super::commands::{needs_picture, split_clip};
 #[cfg(feature = "tools")]
 use super::layout::PopupLayout;
-use super::svg::render_usvg;
 #[cfg(feature = "tools")]
 use super::{Popup, PopupDocument};
+use crate::svg::{self, premultiplied, render_usvg};
 
 #[cfg(feature = "tools")]
 pub struct RenderOptions {
@@ -95,19 +93,6 @@ pub(super) fn zeno_path(path: &BezPath) -> Vec<zeno::Command> {
 fn zeno_transform(affine: Affine) -> zeno::Transform {
     let [xx, xy, yx, yy, x, y] = affine.as_coeffs().map(|value| value as f32);
     zeno::Transform::new(xx, xy, yx, yy, x, y)
-}
-
-pub(super) fn premultiplied(image: image::RgbaImage) -> Canvas {
-    let (width, height) = image.dimensions();
-    let mut pixels = image.into_raw();
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        let alpha = pixel[3] as u32;
-        for channel in &mut pixel[..3] {
-            *channel = ((*channel as u32 * alpha + 127) / 255) as u8;
-        }
-    }
-
-    Canvas::with_pixels(width, height, 4, pixels)
 }
 
 fn build_path(path: &[Segment]) -> BezPath {
@@ -970,7 +955,7 @@ impl<'a> Painter<'a> {
         self.mask_sources
             .entry(Arc::clone(data))
             .or_insert_with(|| {
-                let svg = usvg::Tree::from_data(data, &svg_options_without_files());
+                let svg = svg::parse(data, None);
                 match svg {
                     Ok(tree) => Some(Rc::new(MaskSource::Svg(Box::new(tree)))),
                     Err(_) => image::load_from_memory(data)
@@ -1625,9 +1610,8 @@ fn blur(canvas: &mut Canvas, deviation: f32) {
             let at = y * region.width + x;
             let alpha = fields[channels - 1][at].round().clamp(0.0, 255.0);
             canvas.pixels[index + channels - 1] = alpha as u8;
-            for channel in 0..channels - 1 {
-                canvas.pixels[index + channel] =
-                    fields[channel][at].round().clamp(0.0, alpha) as u8;
+            for (channel, field) in fields.iter().take(channels - 1).enumerate() {
+                canvas.pixels[index + channel] = field[at].round().clamp(0.0, alpha) as u8;
             }
         }
     }
@@ -1681,88 +1665,6 @@ fn shadow_colors([r, g, b, a]: [u8; 4]) -> [[u8; 4]; 256] {
     })
 }
 
-type SvgFontsKey = (Vec<(String, Option<String>)>, &'static str, &'static str);
-
-static SYSTEM_SVG_FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
-    let mut fontdb = fontdb::Database::new();
-    fontdb.load_system_fonts();
-    for directory in FONT_DIRECTORIES {
-        fontdb.load_fonts_dir(directory);
-    }
-
-    Arc::new(fontdb)
-});
-
-const MAX_SVG_OPTIONS: usize = 8;
-
-static SVG_OPTIONS: LazyLock<Mutex<FxHashMap<SvgFontsKey, Arc<usvg::Options<'static>>>>> =
-    LazyLock::new(Mutex::default);
-
-fn svg_options(fonts: &Fonts) -> Arc<usvg::Options<'static>> {
-    let key = (fonts.added_files().to_vec(), fonts.mincho(), fonts.gothic());
-    if let Some(options) = SVG_OPTIONS.lock().unwrap().get(&key).cloned() {
-        return options;
-    }
-
-    let options = Arc::new(svg_options_with(fonts));
-    let mut cache = SVG_OPTIONS.lock().unwrap();
-    if let Some(existing) = cache.get(&key).cloned() {
-        return existing;
-    }
-    if cache.len() >= MAX_SVG_OPTIONS {
-        cache.clear();
-    }
-    cache.insert(key, options.clone());
-    options
-}
-
-fn svg_options_without_files() -> usvg::Options<'static> {
-    usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_string: Box::new(|_, _| None),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-}
-
-fn svg_options_with(fonts: &Fonts) -> usvg::Options<'static> {
-    let mut options = usvg::Options {
-        fontdb: SYSTEM_SVG_FONTS.clone(),
-        ..svg_options_without_files()
-    };
-    let fontdb = options.fontdb_mut();
-    for (path, name) in fonts.added_files() {
-        let ids = fontdb.load_font_source(fontdb::Source::File(path.into()));
-        if let Some(name) = name {
-            for id in ids {
-                let mut info = fontdb.face(id).unwrap().clone();
-                fontdb.remove_face(id);
-                info.families = vec![(name.clone(), fontdb::Language::English_UnitedStates)];
-                fontdb.push_face_info(info);
-            }
-        }
-    }
-
-    let family = |name: &str| {
-        fontdb
-            .faces()
-            .flat_map(|face| &face.families)
-            .map(|family| family.0.clone())
-            .find(|family| family.to_lowercase() == name)
-    };
-    let (sans, serif) = (family(fonts.gothic()), family(fonts.mincho()));
-
-    if let Some(sans) = sans {
-        fontdb.set_sans_serif_family(sans);
-    }
-    if let Some(serif) = serif {
-        fontdb.set_serif_family(serif);
-    }
-
-    options
-}
-
 pub fn is_svg(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()
@@ -1773,7 +1675,7 @@ pub fn fit_svg(bytes: &[u8], max_size: u32, fonts: &Fonts) -> Option<Canvas> {
     if max_size == 0 {
         return None;
     }
-    let tree = usvg::Tree::from_data(bytes, &svg_options(fonts)).ok()?;
+    let tree = svg::parse(bytes, Some(fonts)).ok()?;
     let size = tree.size();
     let scale = max_size as f32 / size.width().max(size.height());
     let width = (size.width() * scale).round().max(1.0) as u32;
@@ -1797,7 +1699,7 @@ pub fn decode_image(
         if width == 0 || height == 0 {
             return None;
         }
-        let tree = usvg::Tree::from_data(bytes, &svg_options(fonts)).ok()?;
+        let tree = svg::parse(bytes, Some(fonts)).ok()?;
         let size = tree.size();
         let transform =
             zeno::Transform::scale(width as f32 / size.width(), height as f32 / size.height());

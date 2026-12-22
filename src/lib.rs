@@ -33,6 +33,8 @@ pub mod style;
 #[cfg(not(feature = "tools"))]
 #[cfg_attr(not(feature = "books"), allow(dead_code))]
 mod style;
+#[cfg(any(feature = "books", feature = "popup"))]
+mod svg;
 #[cfg(feature = "tools")]
 pub mod tree;
 #[cfg(not(feature = "tools"))]

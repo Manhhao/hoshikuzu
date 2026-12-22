@@ -17,16 +17,15 @@ pub(crate) mod layout;
 pub mod mining;
 pub mod record;
 pub mod render;
-mod svg;
 mod taffy_style;
 #[cfg(feature = "tools")]
 pub mod tools;
 
+pub use crate::svg::render_usvg;
 pub use build::{
     CollapseMode, Frequency, FrequencyEntry, GlossaryEntry, KanjiEntry, KanjiResult, LookupResult,
     Pitch, PitchEntry, PitchPosition, PopupSettings, TransformGroup, image_size,
 };
-pub use svg::render_usvg;
 
 use std::cell::Cell;
 use std::sync::{Arc, OnceLock};
@@ -64,6 +63,7 @@ pub struct Popup {
     files: Option<Box<dyn commands::Files + Send + Sync>>,
     pub(crate) settings: PopupSettings,
     base_sheets: Vec<(Origin, Arc<Sheet>)>,
+    base_needs_full_tree: bool,
     dictionary_sheets: Vec<Arc<Sheet>>,
     settings_sheets: Vec<Arc<Sheet>>,
     pub(crate) lays_out_skipped_content: bool,
@@ -148,6 +148,7 @@ impl Popup {
             files: None,
             settings: PopupSettings::default(),
             base_sheets: base_sheets(defaults),
+            base_needs_full_tree: false,
             dictionary_sheets: Vec::new(),
             settings_sheets: Vec::new(),
             lays_out_skipped_content: false,
@@ -193,8 +194,14 @@ impl Popup {
     }
 
     pub fn add_base_css(&mut self, css: &str) {
-        self.base_sheets
-            .push((Origin::Author, Arc::new(Sheet::parse(css))));
+        let sheet = Sheet::parse(css);
+        self.base_needs_full_tree |= sheet.rules.iter().any(|rule| {
+            rule.selectors
+                .slice()
+                .iter()
+                .any(css::cascade::needs_revalidation)
+        });
+        self.base_sheets.push((Origin::Author, Arc::new(sheet)));
     }
 
     pub fn add_dictionary_css(&mut self, name: &str, css: &str) {

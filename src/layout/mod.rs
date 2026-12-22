@@ -71,7 +71,6 @@ pub struct Piece {
     pub end: f32,
     pub starts_page: bool,
     pub keeps_with_next: bool,
-    separator: bool,
     pub overflow: f32,
     pub room: f32,
 }
@@ -399,6 +398,7 @@ struct FormattingContext {
     boxes: Vec<PlacedBox>,
     unplaced: Vec<usize>,
     pieces: Vec<Piece>,
+    separators: Vec<usize>,
     cursor: f32,
     positive_margin: f32,
     negative_margin: f32,
@@ -417,6 +417,7 @@ impl FormattingContext {
             boxes: Vec::new(),
             unplaced: Vec::new(),
             pieces: Vec::new(),
+            separators: Vec::new(),
             cursor: 0.0,
             positive_margin: 0.0,
             negative_margin: 0.0,
@@ -488,7 +489,6 @@ impl FormattingContext {
             end,
             starts_page,
             keeps_with_next: false,
-            separator: false,
             overflow: 0.0,
             room: 0.0,
         });
@@ -548,7 +548,15 @@ impl FormattingContext {
 
     fn keep_together(&mut self, first: usize, start: f32) {
         let (piece, last) = (self.pieces[first], self.pieces[self.pieces.len() - 1]);
-        let separator = self.pieces[first..].iter().all(|piece| piece.separator);
+        if self.pieces[first + 1..]
+            .iter()
+            .any(|piece| piece.starts_page)
+        {
+            return;
+        }
+        let kept = self.separators.partition_point(|&index| index < first);
+        let separator = self.separators.len() - kept == self.pieces.len() - first;
+        self.separators.truncate(kept + usize::from(separator));
         self.pieces.truncate(first);
 
         let overflow = (piece.overflow - (piece.start - start)).max(0.0);
@@ -557,7 +565,6 @@ impl FormattingContext {
             end: self.cursor,
             starts_page: piece.starts_page,
             keeps_with_next: piece.keeps_with_next,
-            separator,
             overflow,
             room: last.room + self.cursor - last.end,
         });
@@ -983,7 +990,9 @@ fn contain(image: &TreeImage, x: f32, y: f32, width: f32, height: f32) -> (f32, 
 }
 
 fn find_image(node: &BlockBox, tree: &Tree) -> Option<(Arc<Style>, u32, u32)> {
-    if let BoxKind::Image(index) = node.kind {
+    if let BoxKind::Image(index) = node.kind
+        && !tree.images[index as usize].is_inline()
+    {
         return Some((node.style.clone(), index, node.element));
     }
 
@@ -994,7 +1003,8 @@ fn find_image(node: &BlockBox, tree: &Tree) -> Option<(Arc<Style>, u32, u32)> {
                 .atoms
                 .iter()
                 .find_map(|atom| match &atom.kind {
-                    AtomKind::Image(index) => Some((atom.style.clone(), *index, atom.element)),
+                    AtomKind::Image(index) => (!tree.images[*index as usize].is_inline())
+                        .then(|| (atom.style.clone(), *index, atom.element)),
                     AtomKind::Block(block) => find_image(block, tree),
                     AtomKind::Outside(_) => None,
                 })
@@ -1391,9 +1401,10 @@ impl LayoutPass<'_> {
 
         let rects = context.box_rects(style, placed, block_size, axes);
         if !rects.is_empty() {
-            for piece in &mut context.pieces[open_block.pieces..] {
-                piece.separator = false;
-            }
+            let first = context
+                .separators
+                .partition_point(|&index| index < open_block.pieces);
+            context.separators.truncate(first);
         }
         context
             .flow
@@ -1954,8 +1965,10 @@ impl LayoutPass<'_> {
             context.place_marker(area.inline_start, baseline);
             context.push_piece(context.cursor, context.cursor + over + under);
 
+            if separator {
+                context.separators.push(context.pieces.len() - 1);
+            }
             let piece = context.pieces.last_mut().unwrap();
-            piece.separator = separator;
             (piece.overflow, piece.room) = (overflow, piece.end - atoms_end);
             context.inline_end = context.inline_end.max(extent);
             context.cursor += over + under;
@@ -2951,10 +2964,10 @@ fn lay_out_area(
         return engine.into_single_page(Flow::default(), origin, 0.0);
     };
 
-    if let (true, Some((style, index, element))) = (
-        tree.is_image_page && !settings.continuous_mode,
-        find_image(root, tree),
-    ) {
+    if tree.is_image_page
+        && !settings.continuous_mode
+        && let Some((style, index, element)) = find_image(root, tree)
+    {
         let flow = engine.lay_out_image_page(&style, index, element, (side, top));
         return engine.into_single_page(flow, origin, capacity);
     }
@@ -2982,6 +2995,7 @@ fn lay_out_area(
     };
     let mut pages = paginate(
         &pieces,
+        &context.separators,
         settings,
         origin,
         fill,
@@ -3128,6 +3142,7 @@ fn centre_lone_pictures(
 
 fn paginate(
     pieces: &[Piece],
+    separators: &[usize],
     settings: &Settings,
     origin: f32,
     fill: f32,
@@ -3175,7 +3190,7 @@ fn paginate(
             allowance = next_allowance;
             has_content = false;
         }
-        has_content |= !piece.separator;
+        has_content = has_content || separators.binary_search(&k).is_err();
     }
     if !has_content && pages.len() > 1 {
         pages.pop();

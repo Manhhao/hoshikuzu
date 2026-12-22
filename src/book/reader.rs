@@ -1203,6 +1203,9 @@ impl Reader {
     }
 
     pub fn illustrations_in(&self, spine: usize) -> Vec<IllustrationLocation> {
+        if spine >= self.spine.len() {
+            return Vec::new();
+        }
         let layout;
         let item = match self.laid_spine_item_in(spine) {
             Some(item) => item,
@@ -1228,6 +1231,9 @@ impl Reader {
     }
 
     pub fn show_image(&mut self, spine: usize, image: u32) -> bool {
+        if spine >= self.spine.len() {
+            return false;
+        }
         if spine != self.spine_index {
             self.lay_out_neighbor(spine);
         }
@@ -1245,17 +1251,21 @@ impl Reader {
         true
     }
 
+    fn with_image_tree<T>(
+        &self,
+        spine: usize,
+        read: impl FnOnce(&mut Book, &Tree) -> Option<T>,
+    ) -> Option<T> {
+        let Engine { book, shaper } = &mut *self.engine.lock().unwrap();
+        if let Some(item) = self.laid_spine_item_in(spine) {
+            return read(book, &item.tree);
+        }
+        let item = book.load_spine_item(spine, shaper.fonts_mut())?;
+        read(book, &item.tree)
+    }
+
     pub fn image_bytes(&mut self, spine: usize, image: u32) -> Option<Vec<u8>> {
-        let laid_spine_item = self
-            .neighbors
-            .iter()
-            .find(|laid_spine_item| laid_spine_item.spine_index == spine)
-            .unwrap_or(&self.laid_spine_item);
-        self.engine
-            .lock()
-            .unwrap()
-            .book
-            .image_bytes(&laid_spine_item.tree, image)
+        self.with_image_tree(spine, |book, tree| book.image_bytes(tree, image))
     }
 
     pub fn decoded_image(
@@ -1264,26 +1274,15 @@ impl Reader {
         image: u32,
         grey: bool,
     ) -> Option<image::DynamicImage> {
-        let laid_spine_item = self
-            .neighbors
-            .iter()
-            .find(|laid_spine_item| laid_spine_item.spine_index == spine)
-            .unwrap_or(&self.laid_spine_item);
-        self.engine
-            .lock()
-            .unwrap()
-            .book
-            .decoded_image(&laid_spine_item.tree, image, grey)
+        self.with_image_tree(spine, |book, tree| book.decoded_image(tree, image, grey))
     }
 
     pub fn blurred_image(&mut self, spine: usize, image: u32) -> Option<&image::RgbaImage> {
         let engine = self.engine.clone();
-        let laid_spine_item = self
-            .neighbors
-            .iter_mut()
-            .find(|laid_spine_item| laid_spine_item.spine_index == spine)
-            .unwrap_or(&mut self.laid_spine_item);
-        laid_spine_item.blurred_image(&mut engine.lock().unwrap().book, image)
+        let item = self
+            .laid_spine_items_mut()
+            .find(|item| item.spine_index == spine && !item.stale)?;
+        item.blurred_image(&mut engine.lock().unwrap().book, image)
     }
 
     pub fn lay_out_document(

@@ -1,6 +1,163 @@
-use crate::paint::{Canvas, Extend, Gradient, GradientShape, ImagePaint, Mask, Paint};
+use std::sync::{Arc, LazyLock, OnceLock};
 
-use super::render::premultiplied;
+use fontique::Blob;
+use usvg::fontdb;
+
+use crate::font::Fonts;
+use crate::paint::{Canvas, Extend, Gradient, GradientShape, ImagePaint, Mask, Paint};
+use crate::platform::FONT_DIRECTORIES;
+
+static SYSTEM_FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    for directory in FONT_DIRECTORIES {
+        db.load_fonts_dir(directory);
+    }
+    Arc::new(db)
+});
+
+static SYSTEM_RESOLVER: LazyLock<usvg::FontdbResolver> =
+    LazyLock::new(|| usvg::FontdbResolver::new(|| SYSTEM_FONTS.clone()));
+
+#[derive(Clone, Default)]
+pub(crate) struct SvgFonts {
+    sources: Vec<(Blob<u8>, Option<String>)>,
+    cache: OnceLock<Arc<SvgResolver>>,
+}
+
+struct SvgResolver {
+    font: usvg::FontdbResolver,
+    options: usvg::Options,
+}
+
+impl SvgFonts {
+    pub fn add(&mut self, data: &Blob<u8>, family: Option<&str>) {
+        self.sources.push((data.clone(), family.map(str::to_owned)));
+        self.cache.take();
+    }
+
+    fn resolver(&self, fonts: &Fonts) -> &SvgResolver {
+        self.cache.get_or_init(|| {
+            let sources = self.sources.clone();
+            let system = fonts.has_system_fonts;
+            let (sans, serif) = (fonts.gothic(), fonts.mincho());
+            Arc::new(SvgResolver {
+                font: usvg::FontdbResolver::new(move || {
+                    let mut db = if system {
+                        SYSTEM_FONTS.as_ref().clone()
+                    } else {
+                        fontdb::Database::new()
+                    };
+                    for (data, name) in sources {
+                        let bytes = data.into_raw_parts().0;
+                        let ids = db.load_font_source(fontdb::Source::Binary(bytes));
+                        if let Some(name) = name {
+                            for id in ids {
+                                let mut info = db.face(id).unwrap().clone();
+                                db.remove_face(id);
+                                info.families =
+                                    vec![(name.clone(), fontdb::Language::English_UnitedStates)];
+                                db.push_face_info(info);
+                            }
+                        }
+                    }
+                    let family = |name: &str| {
+                        db.faces()
+                            .flat_map(|face| &face.families)
+                            .map(|family| family.0.clone())
+                            .find(|family| family.to_lowercase() == name)
+                    };
+                    let (sans, serif) = (family(sans), family(serif));
+                    if let Some(sans) = sans {
+                        db.set_sans_serif_family(sans);
+                    }
+                    if let Some(serif) = serif {
+                        db.set_serif_family(serif);
+                    }
+                    db
+                }),
+                options: usvg::Options {
+                    style_sheet: self.instance_styles(fonts),
+                    ..Default::default()
+                },
+            })
+        })
+    }
+
+    fn instance_styles(&self, fonts: &Fonts) -> Option<String> {
+        let mut css = String::new();
+        for (data, family) in &self.sources {
+            let (Some(name), Some(axes)) = (family, fonts.instances.get(&data.id())) else {
+                continue;
+            };
+            let settings: Vec<_> = axes
+                .iter()
+                .filter(|(tag, value)| {
+                    value.is_finite() && tag.iter().all(u8::is_ascii_alphanumeric)
+                })
+                .map(|(tag, value)| format!("'{}' {value}", String::from_utf8_lossy(tag)))
+                .collect();
+            if !settings.is_empty() {
+                css.push_str("[font-family=");
+                cssparser::serialize_string(name, &mut css).unwrap();
+                css.push_str("] { font-variation-settings: ");
+                css.push_str(&settings.join(", "));
+                css.push_str("; }\n");
+            }
+        }
+        (!css.is_empty()).then_some(css)
+    }
+}
+
+pub(crate) fn parse(bytes: &[u8], fonts: Option<&Fonts>) -> Result<usvg::Tree, usvg::Error> {
+    let mut resolvers = usvg::Resolvers::default();
+    resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
+    let options = match fonts {
+        Some(fonts) => {
+            let resolver = fonts.svg.resolver(fonts);
+            resolvers.font = &resolver.font;
+            &resolver.options
+        }
+        None => {
+            resolvers.font = &*SYSTEM_RESOLVER;
+            &usvg::Options::default()
+        }
+    };
+    usvg::Tree::from_data(bytes, options, &resolvers)
+}
+
+#[cfg(feature = "books")]
+pub(crate) fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
+    let tree = parse(bytes, None).ok()?;
+    let size = tree.size().to_int_size();
+    let (width, height) = (size.width(), size.height());
+    if u64::from(width) * u64::from(height) > 64 * 1024 * 1024 {
+        return None;
+    }
+    let mut canvas = render_usvg(&tree, zeno::Transform::IDENTITY, width, height);
+    for pixel in canvas.pixels.as_chunks_mut::<4>().0 {
+        let alpha = pixel[3] as u32;
+        if alpha > 0 && alpha < 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((*channel as u32 * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
+    image::RgbaImage::from_raw(width, height, canvas.pixels)
+}
+
+pub(crate) fn premultiplied(image: image::RgbaImage) -> Canvas {
+    let (width, height) = image.dimensions();
+    let mut pixels = image.into_raw();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let alpha = pixel[3] as u32;
+        for channel in &mut pixel[..3] {
+            *channel = ((*channel as u32 * alpha + 127) / 255) as u8;
+        }
+    }
+
+    Canvas::with_pixels(width, height, 4, pixels)
+}
 
 pub fn render_usvg(
     tree: &usvg::Tree,

@@ -346,7 +346,7 @@ pub trait DocumentNode<'a>: Copy {
     fn parent(self) -> Option<Self>;
     fn children(self) -> impl Iterator<Item = Self>;
 
-    fn in_text(self) -> bool {
+    fn in_text(self, _inline: impl FnMut(Self) -> bool) -> bool {
         false
     }
 
@@ -956,7 +956,7 @@ impl<'a, 's, N: DocumentNode<'s>> TreeBuilder<'a, N> {
             height,
             is_svg: node.tag() == "svg",
             is_illustration: false,
-            in_text: node.tag() == "img" && node.in_text(),
+            in_text: false,
             is_gaiji: node.attribute("class").is_some_and(|class| {
                 class
                     .as_bytes()
@@ -965,7 +965,10 @@ impl<'a, 's, N: DocumentNode<'s>> TreeBuilder<'a, N> {
             }),
         };
         let (used_width, used_height) = fit_image(&style, &image, None, None);
-        image.is_illustration = !(image.is_gaiji && image.in_text)
+        image.in_text = image.is_gaiji
+            && node.tag() == "img"
+            && node.in_text(|n| (self.styler)(n, false).display == BoxDisplay::Inline);
+        image.is_illustration = !image.in_text
             && used_width.max(used_height) > ILLUSTRATION_EMS * style.font_size
             && used_width.min(used_height) > style.font_size;
         self.tree.images.push(image);
