@@ -1,9 +1,16 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use roxmltree::Node;
+use roxmltree::{Attribute, Node};
 
 use super::{Store, read_image_size};
 use crate::tree::{self, EmbeddedImage};
+
+fn image_href<'a, 'input>(image: Node<'a, 'input>) -> Option<Attribute<'a, 'input>> {
+    image
+        .attributes()
+        .find(|a| a.name() == "href" && a.namespace().is_none())
+        .or_else(|| image.attribute_node(("http://www.w3.org/1999/xlink", "href")))
+}
 
 pub(super) fn wrapped_image<'a>(svg: Node<'a, '_>) -> Option<&'a str> {
     let mut image = None;
@@ -17,7 +24,7 @@ pub(super) fn wrapped_image<'a>(svg: Node<'a, '_>) -> Option<&'a str> {
             _ => return None,
         }
     }
-    tree::DocumentNode::local_attribute(image?, "href")
+    Some(image_href(image?)?.value())
 }
 
 pub(super) fn svg(node: Node<'_, '_>) -> Option<EmbeddedImage> {
@@ -107,7 +114,7 @@ pub(super) fn with_resources(bytes: Vec<u8>, path: &str, store: &mut Store) -> V
         .filter(|node| node.has_tag_name("image"))
         .take(1024)
     {
-        let Some(href) = image.attributes().find(|a| a.name() == "href") else {
+        let Some(href) = image_href(image) else {
             continue;
         };
         let range = href.range_value();

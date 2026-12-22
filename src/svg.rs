@@ -110,9 +110,6 @@ impl SvgFonts {
 }
 
 pub(crate) fn svg_prefix(bytes: &[u8]) -> bool {
-    if bytes.starts_with(&[0x1f, 0x8b]) {
-        return true;
-    }
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     bytes
         .iter()

@@ -339,7 +339,6 @@ pub trait DocumentNode<'a>: Copy {
     fn is_element(self) -> bool;
     fn text(self) -> Option<&'a str>;
     fn attribute(self, name: &str) -> Option<&'a str>;
-    fn local_attribute(self, name: &str) -> Option<&'a str>;
     #[cfg(feature = "tools")]
     fn lang(self) -> Option<&'a str>;
     #[cfg(feature = "tools")]

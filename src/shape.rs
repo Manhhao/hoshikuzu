@@ -688,8 +688,7 @@ impl Shaper {
     }
 
     fn matches_input(&self, input: &Input, tree: &Tree, source: &Paragraph, block: &Style) -> bool {
-        input.font_revision == self.fonts.revision()
-            && input.vertical == self.vertical
+        input.vertical == self.vertical
             && input.allows_hanging == self.allows_hanging
             && input.is_jlreq == self.is_jlreq
             && input.split_pairs == self.split_pairs
@@ -751,6 +750,7 @@ impl Shaper {
         previous: Option<ShapedParagraph>,
         stats: &mut Stats,
     ) -> ShapedParagraph {
+        let previous = previous.filter(|p| p.input.font_revision == self.fonts.revision());
         self.previous_runs = match previous {
             Some(paragraph) if self.matches_input(&paragraph.input, tree, source, block) => {
                 return paragraph;

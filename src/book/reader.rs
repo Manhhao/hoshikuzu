@@ -224,6 +224,14 @@ impl LaidSpineItem {
         }
     }
 
+    fn replace_layout(&mut self, item: Self) {
+        self.tree = item.tree;
+        self.counts = item.counts;
+        self.layout = item.layout;
+        self.index = item.index;
+        self.stale = false;
+    }
+
     pub fn spine_index(&self) -> usize {
         self.spine_index
     }
@@ -534,19 +542,8 @@ impl Reader {
         {
             Some(k) if self.neighbors[k].stale => {
                 let previous = std::mem::take(&mut self.neighbors[k].layout.paragraphs);
-                let LaidSpineItem {
-                    tree,
-                    layout,
-                    index,
-                    ..
-                } = self.lay_out_with(spine_index, previous);
-                let laid_spine_item = &mut self.neighbors[k];
-                (
-                    laid_spine_item.tree,
-                    laid_spine_item.layout,
-                    laid_spine_item.index,
-                    laid_spine_item.stale,
-                ) = (tree, layout, index, false);
+                let item = self.lay_out_with(spine_index, previous);
+                self.neighbors[k].replace_layout(item);
             }
             Some(_) => {}
             None => {
@@ -764,18 +761,8 @@ impl Reader {
         self.engine.lock().unwrap().book.restyle(&self.settings);
 
         let previous = std::mem::take(&mut self.laid_spine_item.layout.paragraphs);
-        let LaidSpineItem {
-            tree,
-            layout,
-            index,
-            ..
-        } = self.lay_out_with(self.spine_index, previous);
-
-        (
-            self.laid_spine_item.tree,
-            self.laid_spine_item.layout,
-            self.laid_spine_item.index,
-        ) = (tree, layout, index);
+        let item = self.lay_out_with(self.spine_index, previous);
+        self.laid_spine_item.replace_layout(item);
         self.page = self.laid_spine_item.index.page_of(self.position);
         self.align_to_spread();
 

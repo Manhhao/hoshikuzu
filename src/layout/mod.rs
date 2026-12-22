@@ -15,7 +15,9 @@ use crate::platform::FontShaping;
 use crate::settings::{Reduction, Settings};
 use crate::shape::{Glyph, Role, ShapedParagraph, Shaper, Stretch, Unit, opportunities};
 use crate::stats::{Stage, Stats};
-use crate::style::{Align, AlignLast, HEIGHT, Length, MAX_WIDTH, Marker, Style, WIDTH};
+use crate::style::{
+    Align, AlignLast, HEIGHT, Length, MAX_WIDTH, Marker, READER_TEXT, Style, WIDTH,
+};
 pub use crate::tree::fit_image;
 use crate::tree::{
     AtomKind, BlockBox, BoxKind, Child, OBJECT_REPLACEMENT, Paragraph, Tree, TreeImage,
@@ -1400,7 +1402,13 @@ impl LayoutPass<'_> {
         context.boxes[open_block.index].block_size = block_size;
 
         let rects = context.box_rects(style, placed, block_size, axes);
-        if !rects.is_empty() {
+        if rects
+            .iter()
+            .any(|r| r.color[3] != 0 || r.color == READER_TEXT)
+        {
+            if context.pieces.len() == open_block.pieces && block_size > 0.0 {
+                context.push_piece(placed.block_start, context.cursor);
+            }
             let first = context
                 .separators
                 .partition_point(|&index| index < open_block.pieces);

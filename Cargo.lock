@@ -434,6 +434,7 @@ dependencies = [
  "objc2-core-text",
  "otf-fonts-woff",
  "precomputed-hash",
+ "quick-xml",
  "rbook",
  "roxmltree 0.21.2",
  "rustc-hash",

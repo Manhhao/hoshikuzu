@@ -317,10 +317,6 @@ impl<'a> DocumentNode<'a> for RunNodeRef<'a, '_> {
         None
     }
 
-    fn local_attribute(self, _: &str) -> Option<&'a str> {
-        None
-    }
-
     #[cfg(feature = "tools")]
     fn lang(self) -> Option<&'a str> {
         None

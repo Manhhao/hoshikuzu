@@ -1,5 +1,7 @@
 use std::borrow::Cow;
 
+use quick_xml::{Reader, events::Event};
+
 use super::{Destination, entities};
 use crate::book::count::is_counted;
 
@@ -11,20 +13,12 @@ pub fn counted_text(html: &str) -> String {
 }
 
 pub fn readable_text(html: &str) -> String {
-    entities(&remove_tags(&visible_markup(html)), Destination::Text).into_owned()
+    entities(&visible(html, false), Destination::Text).into_owned()
 }
 
-pub(super) fn markup(html: &str, destination: Destination) -> Cow<'_, str> {
-    let xml = destination == Destination::Xml;
-    let ordinary = |s| {
-        if xml {
-            entities(s, Destination::Xml)
-        } else {
-            Cow::Borrowed(s)
-        }
-    };
+pub(super) fn xml_markup(html: &str) -> Cow<'_, str> {
     if !html.contains("<!--") && !html.contains("<![CDATA[") {
-        return ordinary(html);
+        return entities(html, Destination::Xml);
     }
     let mut text = String::with_capacity(html.len());
     let mut at = 0;
@@ -33,104 +27,64 @@ pub(super) fn markup(html: &str, destination: Destination) -> Cow<'_, str> {
             continue;
         }
         let section = &html[start..];
-        let (prefix, end) = if section.starts_with("<!--") {
-            ("<!--", "-->")
-        } else if section.starts_with("<![CDATA[") {
-            ("<![CDATA[", "]]>")
+        let end = if let Some(comment) = section.strip_prefix("<!--") {
+            comment.split_once("-->")
+        } else if let Some(cdata) = section.strip_prefix("<![CDATA[") {
+            cdata.split_once("]]>")
         } else {
             continue;
         };
-        text.push_str(&ordinary(&html[at..start]));
-        let Some((content, rest)) = section[prefix.len()..].split_once(end) else {
-            if xml {
-                text.push_str(section);
-            }
-            return Cow::Owned(text);
-        };
-        at = html.len() - rest.len();
-        if xml {
-            text.push_str(&html[start..at]);
-        } else if end == "]]>" {
-            for ch in content.chars() {
-                match ch {
-                    '&' => text.push_str("&amp;"),
-                    '<' => text.push_str("&lt;"),
-                    '>' => text.push_str("&gt;"),
-                    _ => text.push(ch),
-                }
-            }
-        }
+        text.push_str(&entities(&html[at..start], Destination::Xml));
+        at = end.map_or(html.len(), |(_, rest)| html.len() - rest.len());
+        text.push_str(&html[start..at]);
     }
-    text.push_str(&ordinary(&html[at..]));
+    text.push_str(&entities(&html[at..], Destination::Xml));
     Cow::Owned(text)
 }
 
 pub fn visible_markup(html: &str) -> String {
-    let html = markup(html, Destination::Text);
-    remove_elements(body(&html), &["rt", "rp", "script", "style"])
+    visible(html, true)
 }
 
-fn body(html: &str) -> &str {
-    html.find("<body")
-        .and_then(|start| {
-            let end = html[start + 5..].find("</body>")? + start + 5 + "</body>".len();
-            Some(&html[start..end])
-        })
-        .unwrap_or(html)
-}
+fn visible(html: &str, keep_tags: bool) -> String {
+    let mut reader = Reader::from_str(html);
+    reader.config_mut().allow_dangling_amp = true;
+    let mut out = String::with_capacity(html.len());
+    let hidden = |name: &str| matches!(name, "rt" | "rp" | "script" | "style");
 
-fn remove_elements(text: &str, names: &[&str]) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-
-    while let Some(start) = rest.find('<') {
-        out.push_str(&rest[..start]);
-        let tail = &rest[start..];
-        let element_end = names.iter().find_map(|name| {
-            let after_name = tail.strip_prefix('<')?.strip_prefix(name)?;
-            if !after_name.starts_with(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/') {
-                return None;
+    loop {
+        let start = reader.buffer_position() as usize;
+        let event = match reader.read_event() {
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(event) => event,
+        };
+        let raw = &html[start..reader.buffer_position() as usize];
+        match event {
+            Event::Start(tag) if hidden(tag.name().as_ref()) => {
+                let _ = reader.read_to_end(tag.name());
             }
-            let open_end = tail.len() - after_name.len() + after_name.find('>')? + 1;
-            if tail[..open_end].ends_with("/>") {
-                return Some(open_end);
+            Event::Empty(tag) if hidden(tag.name().as_ref()) => {}
+            Event::Start(tag) if tag.name().as_ref() == "body" => {
+                out.clear();
+                if keep_tags {
+                    out.push_str(raw);
+                }
             }
-            let close = format!("</{name}>");
-            Some(open_end + tail[open_end..].find(&close)? + close.len())
-        });
-
-        match element_end {
-            Some(end) => rest = &tail[end..],
-            None => {
-                out.push('<');
-                rest = &tail[1..];
+            Event::End(tag) if tag.name().as_ref() == "body" => {
+                if keep_tags {
+                    out.push_str(raw);
+                }
+                break;
             }
+            Event::Comment(_) => {}
+            Event::CData(text) => {
+                out.push_str(&quick_xml::escape::partial_escape(text.into_inner()))
+            }
+            Event::Text(_) | Event::GeneralRef(_) => out.push_str(raw),
+            _ if keep_tags => out.push_str(raw),
+            _ => {}
         }
     }
-    out.push_str(rest);
-
-    out
-}
-
-pub(crate) fn remove_tags(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-
-    while let Some(start) = rest.find('<') {
-        out.push_str(&rest[..start]);
-        let tail = &rest[start..];
-        let tag_end = tail.find('>').filter(|&end| end > 1).map(|end| end + 1);
-
-        match tag_end {
-            Some(end) => rest = &tail[end..],
-            None => {
-                out.push('<');
-                rest = &tail[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-
     out
 }
 
@@ -192,6 +146,10 @@ mod tests {
             assert_eq!(body, text);
             assert_eq!(readable_text(html), text);
         }
+        assert_eq!(
+            visible_markup("<p><!--x--><![CDATA[<a>&]]></p>"),
+            "<p>&lt;a&gt;&amp;</p>"
+        );
         let source = "<p>前<![CDATA[&#65;]]>後</p>";
         assert_eq!(counted_text(source), "前65後");
         assert_eq!(source_offset(source, 3, "後"), 6);
@@ -220,6 +178,17 @@ mod tests {
         assert_eq!(document.root_element().text(), Some(text.as_str()));
         assert_eq!(counted_text(source), "\u{2a83d}あblt");
         assert_eq!(readable_text("&#0;&#xD800;&#x110000;&#xg;"), "���&#xg;");
+    }
+
+    #[test]
+    fn markup_and_offsets_share_xml_tag_boundaries() {
+        let html = r#"<body><ruby title='a>b'>A<rt title="a/>b">X</rt></ruby>。<rp/>B</body>"#;
+        assert_eq!(
+            visible_markup(html),
+            r#"<body><ruby title='a>b'>A</ruby>。B</body>"#
+        );
+        assert_eq!(readable_text(html), "A。B");
+        assert_eq!(source_offset(html, 1, "B"), 2);
     }
 
     #[test]

@@ -80,7 +80,7 @@ const ENTITIES: &[(&str, char)] = &[
 ];
 
 pub fn replace_entities(text: &str) -> Cow<'_, str> {
-    chapter_text::markup(text, Destination::Xml)
+    chapter_text::xml_markup(text)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -547,19 +547,20 @@ impl Book {
     }
 
     pub fn image_bytes(&mut self, tree: &Tree, image: u32) -> Option<Vec<u8>> {
+        self.image_data(tree, image).map(|(bytes, _)| bytes)
+    }
+
+    fn image_data(&mut self, tree: &Tree, image: u32) -> Option<(Vec<u8>, bool)> {
         let image = tree.image(image)?;
-        let bytes = match &image.embedded {
+        let mut bytes = match &image.embedded {
             Some(data) => data.to_vec(),
             None => self.store.read(&image.path)?,
         };
-        if crate::svg::svg_prefix(&bytes) {
-            return Some(embedded::with_resources(
-                bytes,
-                &image.path,
-                &mut self.store,
-            ));
+        let is_svg = crate::svg::svg_prefix(&bytes);
+        if is_svg {
+            bytes = embedded::with_resources(bytes, &image.path, &mut self.store);
         }
-        Some(bytes)
+        Some((bytes, is_svg))
     }
 
     pub fn decoded_image(
@@ -568,12 +569,12 @@ impl Book {
         image: u32,
         grey: bool,
     ) -> Option<image::DynamicImage> {
-        let bytes = self.image_bytes(tree, image)?;
+        let (bytes, is_svg) = self.image_data(tree, image)?;
         if grey && let Some(pixels) = decode_grey_jpeg(&bytes) {
             return Some(image::DynamicImage::ImageLuma8(pixels));
         }
 
-        let pixels = if crate::svg::svg_prefix(&bytes) {
+        let pixels = if is_svg {
             crate::svg::decode(&bytes)?
         } else if bytes.get(4..8) == Some(b"ftyp") {
             crate::platform::decode_image(&bytes)?
@@ -860,12 +861,6 @@ impl<'a> tree::DocumentNode<'a> for Node<'a, '_> {
         }
     }
 
-    fn local_attribute(self, name: &str) -> Option<&'a str> {
-        self.attributes()
-            .find(|attribute| attribute.name() == name)
-            .map(|attribute| attribute.value())
-    }
-
     #[cfg(feature = "tools")]
     fn lang(self) -> Option<&'a str> {
         Node::attribute(&self, ("http://www.w3.org/XML/1998/namespace", "lang"))
@@ -936,6 +931,21 @@ fn add_attributes<'a>(dom: &mut Dom<'a>, id: usize, node: roxmltree::Node<'a, '_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn svg_wrappers_prefer_unqualified_href_to_xlink() {
+        for (attributes, expected) in [
+            (r#"l:href="old" href="new""#, "new"),
+            (r#"href="new" l:href="old""#, "new"),
+            (r#"l:href="old""#, "old"),
+        ] {
+            let source = format!(
+                r#"<svg xmlns:l="http://www.w3.org/1999/xlink"><image {attributes}/></svg>"#
+            );
+            let doc = Document::parse(&source).unwrap();
+            assert_eq!(embedded::wrapped_image(doc.root_element()), Some(expected));
+        }
+    }
 
     #[test]
     fn extracted_svg_keeps_inherited_element_and_attribute_namespaces() {
