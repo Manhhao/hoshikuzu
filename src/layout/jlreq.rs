@@ -872,7 +872,13 @@ fn place_ruby(
         );
     }
 
-    place_jukugo(&paragraph.parts, &items[complex], edges, allowance)
+    place_jukugo(
+        &paragraph.parts,
+        &items[complex],
+        edges,
+        allowance,
+        options.mono_ruby,
+    )
 }
 
 fn overhang_allowances(
@@ -925,6 +931,14 @@ fn reading_shifts(
         .collect()
 }
 
+// §3.3.5
+fn shoulder_aligned(item: &Item, alignment: MonoRuby) -> bool {
+    alignment == MonoRuby::Katatsuki
+        && item.bases.len() == 1
+        && item.readings.len() == 1
+        && !item.has_western_reading
+}
+
 fn place_single(
     parts: &[Range<u32>],
     item: &Item,
@@ -938,12 +952,7 @@ fn place_single(
 
     if excess <= 0.0 {
         let reading_count = item.readings.len();
-        // §3.3.5
-        let is_katatsuki = options.mono_ruby == MonoRuby::Katatsuki
-            && item.class == SIMPLE_RUBY
-            && n == 1
-            && !item.has_western_reading;
-        let shifts = if is_katatsuki {
+        let shifts = if shoulder_aligned(item, options.mono_ruby) {
             reading_shifts(parts, item, 0.0, 0.0)
         } else if n == 1 || reading_count < 2 || item.has_western_reading {
             reading_shifts(parts, item, -excess / 2.0, 0.0)
@@ -1104,7 +1113,13 @@ fn place_jukugo(
     items: &[Item],
     edges: (bool, bool),
     allowance: (f32, f32),
+    alignment: MonoRuby,
 ) -> RubyPlacement {
+    // §3.3.7
+    let per_character = items
+        .iter()
+        .all(|item| item.readings.len() <= 2 && item.reading_length <= item.advance);
+
     let mut spare = 0.0;
 
     if !arrange_cells(items, edges, allowance, 0.0).fits {
@@ -1140,7 +1155,9 @@ fn place_jukugo(
 
     for (i, item) in items.iter().enumerate() {
         let (cell, width, base) = cells[i];
-        let preferred = if item.reading_length > item.advance && extra[i] == 0.0 {
+        let preferred = if (per_character && shoulder_aligned(item, alignment))
+            || (item.reading_length > item.advance && extra[i] == 0.0)
+        {
             base
         } else {
             base + (item.advance - item.reading_length) / 2.0
@@ -2728,6 +2745,61 @@ mod tests {
             &[reading(&text, &centered, 5), reading(&text, &line, 5)],
             &[5.75, 5.75],
         );
+    }
+
+    #[test]
+    fn short_jukugo_readings_follow_mono_alignment_even_across_a_break() {
+        let shoulder = Options {
+            mono_ruby: MonoRuby::Katatsuki,
+            ..options()
+        };
+        for (word, second) in [("畏怖", 1), ("杞憂", 2)] {
+            let mut text = Sample::new(word, Kinsoku::VeryStrict);
+            text.ruby(0, 2, &[1, second], JUKUGO_RUBY, 9);
+            for width in [2.0, 1.0] {
+                let middle = text.compose(width, 0.0, &options());
+                let top = text.compose(width, 0.0, &shoulder);
+                assert_eq!(units(&top), units(&middle));
+                assert_eq!(top.len(), (2.0 / width) as usize);
+                for (a, b) in middle.iter().zip(&top) {
+                    assert_close(&a.pens, &b.pens);
+                    for i in a.units.clone() {
+                        let base = text.items[i].bases.start;
+                        let reading = text.items[i].readings.start;
+                        let inset = (1.0 - text.items[i].reading_length) / 2.0;
+                        assert_close(
+                            &[
+                                text.part(a, i, reading) - text.part(a, i, base),
+                                text.part(b, i, reading) - text.part(b, i, base),
+                            ],
+                            &[inset, 0.0],
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn long_jukugo_readings_keep_the_compound_placement() {
+        let mut text = Sample::new("勝機", Kinsoku::VeryStrict);
+        text.ruby(0, 2, &[3, 1], JUKUGO_RUBY, 9);
+        let shoulder = Options {
+            mono_ruby: MonoRuby::Katatsuki,
+            ..options()
+        };
+        let middle = text.compose(3.0, 0.0, &options());
+        let top = text.compose(3.0, 0.0, &shoulder);
+        assert_eq!(units(&top), units(&middle));
+        assert_eq!(top.len(), 1);
+        for (i, item) in text.items.iter().enumerate() {
+            for part in item.bases.start..item.readings.end {
+                assert_close(
+                    &[text.part(&top[0], i, part)],
+                    &[text.part(&middle[0], i, part)],
+                );
+            }
+        }
     }
 
     #[test]
