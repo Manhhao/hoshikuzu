@@ -375,6 +375,21 @@ impl Popup {
         })
     }
 
+    fn builder<'a>(&'a self, dom: &'a mut Dom<'static>) -> build::Builder<'a> {
+        let scale = self.device.scale;
+        let files = self
+            .files
+            .as_deref()
+            .map(|files| files as &dyn commands::Files);
+        build::Builder {
+            dom,
+            dictionary: String::new(),
+            scale,
+            media: None,
+            files,
+        }
+    }
+
     fn build_document(
         &self,
         width: f32,
@@ -397,25 +412,13 @@ impl Popup {
             ),
             ("data-compact-tags", "false"),
         ];
-        let scale = self.device.scale;
-        let files = self
-            .files
-            .as_deref()
-            .map(|files| files as &dyn commands::Files);
-        let mut builder = build::Builder {
-            dom: &mut dom,
-            dictionary: String::new(),
-            scale,
-            media: None,
-            files,
-        };
-
-        fill(&mut builder, &root_attributes);
+        fill(&mut self.builder(&mut dom), &root_attributes);
 
         PopupDocument {
             dom,
             width,
             toggled: Vec::new(),
+            dictionaries: Default::default(),
             styles: Vec::new(),
             container_sizes: FxHashMap::default(),
             asks_containers: false,
@@ -499,12 +502,6 @@ impl PopupDocument {
         let html = self.dom.nodes[0].first_child.unwrap();
         self.dom
             .set_attribute(html, "data-theme", theme(popup.dark));
-    }
-
-    pub fn toggle_details(&mut self, popup: &Popup, details: usize) {
-        let open = (!self.dom.has_attribute(details, "open")).then_some("");
-        self.set_attribute(popup, details, "open", open);
-        self.toggled.push(details);
     }
 
     pub fn toggle_frequencies(&mut self, popup: &Popup, row: usize) {
