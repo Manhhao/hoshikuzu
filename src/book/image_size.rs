@@ -16,15 +16,10 @@ pub fn read_image_size(mut reader: impl Read) -> Option<(u32, u32)> {
             reader.take(64 * 1024 * 1024).read_to_end(&mut start).ok()?;
             crate::platform::pixel_size(&start)
         }
-        _ if start.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'<')
-            || start.starts_with(&[0xef, 0xbb, 0xbf]) =>
-        {
+        _ if crate::svg::svg_prefix(&start) => {
             reader.take(8 * 1024 * 1024).read_to_end(&mut start).ok()?;
-            let doc = roxmltree::Document::parse(std::str::from_utf8(&start).ok()?).ok()?;
+            let doc = crate::svg::document(&start)?;
             let root = doc.root_element();
-            if root.tag_name().name() != "svg" {
-                return None;
-            }
             let (width, height) = crate::tree::svg_size(root).unwrap_or((300.0, 150.0));
             Some((width.ceil() as u32, height.ceil() as u32))
         }
@@ -134,6 +129,26 @@ mod tests {
         bytes[26..28].copy_from_slice(&1_u16.to_le_bytes());
         bytes[28..30].copy_from_slice(&24_u16.to_le_bytes());
         assert_eq!(read_image_size(&bytes[..]), Some((31, 17)));
+    }
+
+    #[test]
+    fn svg_dimensions_come_from_the_root_after_the_prolog() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="37" height="21"/>"#;
+        for prefix in [
+            "",
+            "<!DOCTYPE svg>",
+            "<!DOCTYPE svg SYSTEM 'unused.dtd'>",
+            "\u{feff}                                ",
+        ] {
+            assert_eq!(
+                read_image_size(format!("{prefix}{svg}").as_bytes()),
+                Some((37, 21))
+            );
+        }
+        assert_eq!(
+            read_image_size(format!("<html>{svg}</html>").as_bytes()),
+            None
+        );
     }
 
     #[test]

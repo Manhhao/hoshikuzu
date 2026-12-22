@@ -109,6 +109,27 @@ impl SvgFonts {
     }
 }
 
+pub(crate) fn svg_prefix(bytes: &[u8]) -> bool {
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        return true;
+    }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    bytes
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_none_or(|b| *b == b'<')
+}
+
+pub(crate) fn document(bytes: &[u8]) -> Option<usvg::roxmltree::Document<'_>> {
+    use usvg::roxmltree::{Document, ParsingOptions};
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let doc = Document::parse_with_options(std::str::from_utf8(bytes).ok()?, options).ok()?;
+    (doc.root_element().tag_name().name() == "svg").then_some(doc)
+}
+
 pub(crate) fn parse(bytes: &[u8], fonts: Option<&Fonts>) -> Result<usvg::Tree, usvg::Error> {
     let mut resolvers = usvg::Resolvers::default();
     resolvers.image_href.resolve_string = Box::new(|_, _, _| None);

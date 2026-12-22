@@ -1911,7 +1911,12 @@ impl<'a> ParagraphComposer<'a> {
             .map_or(start, |last| last + 1);
         let to = (end..next_break).find(|&last| breaks_after(last)).unwrap();
 
-        if self.measure(&(from..to + 1), false).1 <= length + EPS {
+        if self.measure(&(from..to + 1), false).1 <= length + EPS
+            || (from < to
+                && self.hangable(to)
+                && self.breakable_after(to)
+                && self.measure(&(from..to), false).1 <= length + EPS)
+        {
             return None;
         }
 
@@ -2500,6 +2505,29 @@ mod tests {
         let lines = text.compose(7.0, 0.0, &options());
         assert_eq!(units(&lines), [0..8, 8..10]);
         assert_close(&[lines[0].pens[7] + 0.5, lines[0].width], &[7.0, 7.0]);
+    }
+
+    #[test]
+    fn an_inseparable_run_that_fits_with_hanging_moves_intact() {
+        for kinsoku in [Kinsoku::Strict, Kinsoku::VeryStrict] {
+            let options = Options {
+                kinsoku,
+                ..options()
+            };
+            for mark in ['。', '、'] {
+                let text = Sample::new(&format!("木木…………{mark}"), kinsoku);
+                let lines = text.compose(4., 0., &options);
+                assert_eq!(units(&lines), [0..2, 2..7]);
+                assert!(lines[1].hangs);
+                let solid = Options {
+                    hanging: false,
+                    ..options
+                };
+                let lines = text.compose(4., 0., &solid);
+                assert!(!lines.iter().any(|line| line.hangs));
+                assert!(lines[0].units.end > 2);
+            }
+        }
     }
 
     #[test]

@@ -67,9 +67,7 @@ pub(super) fn markup(html: &str, destination: Destination) -> Cow<'_, str> {
 
 pub fn visible_markup(html: &str) -> String {
     let html = markup(html, Destination::Text);
-    let text = remove_elements(body(&html), &["rt", "rp"], false);
-
-    remove_elements(&text, &["script", "style"], false)
+    remove_elements(body(&html), &["rt", "rp", "script", "style"])
 }
 
 fn body(html: &str) -> &str {
@@ -81,7 +79,7 @@ fn body(html: &str) -> &str {
         .unwrap_or(html)
 }
 
-fn remove_elements(text: &str, names: &[&str], closes_any: bool) -> String {
+fn remove_elements(text: &str, names: &[&str]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
 
@@ -90,17 +88,15 @@ fn remove_elements(text: &str, names: &[&str], closes_any: bool) -> String {
         let tail = &rest[start..];
         let element_end = names.iter().find_map(|name| {
             let after_name = tail.strip_prefix('<')?.strip_prefix(name)?;
+            if !after_name.starts_with(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/') {
+                return None;
+            }
             let open_end = tail.len() - after_name.len() + after_name.find('>')? + 1;
-            let closes: Vec<String> = match closes_any {
-                true => names.iter().map(|name| format!("</{name}>")).collect(),
-                false => vec![format!("</{name}>")],
-            };
-            closes
-                .iter()
-                .filter_map(|close| {
-                    Some(open_end + tail[open_end..].find(close.as_str())? + close.len())
-                })
-                .min()
+            if tail[..open_end].ends_with("/>") {
+                return Some(open_end);
+            }
+            let close = format!("</{name}>");
+            Some(open_end + tail[open_end..].find(&close)? + close.len())
         });
 
         match element_end {
@@ -144,9 +140,7 @@ pub fn source_offset(source: &str, characters: usize, selected: &str) -> usize {
         .take_while(|&ch| !is_counted(ch))
         .filter(|ch| !ch.is_whitespace())
         .count();
-    let source = markup(source, Destination::Text);
-    let text = remove_tags(&remove_elements(body(&source), &["rt", "rp"], true));
-    let text: Vec<char> = entities(&text, Destination::Text).chars().collect();
+    let text: Vec<char> = readable_text(source).chars().collect();
     let first = text
         .iter()
         .enumerate()
@@ -226,6 +220,23 @@ mod tests {
         assert_eq!(document.root_element().text(), Some(text.as_str()));
         assert_eq!(counted_text(source), "\u{2a83d}あblt");
         assert_eq!(readable_text("&#0;&#xD800;&#x110000;&#xg;"), "���&#xg;");
+    }
+
+    #[test]
+    fn offsets_follow_the_same_visible_text_as_selections() {
+        for hidden in [
+            "<script>x</script>",
+            "<script><![CDATA[x]]></script>",
+            "<style>p{}</style>",
+            "<style><![CDATA[p{}]]></style>",
+            "<!--<style>--><script>y</script>",
+        ] {
+            let html = format!("<body>{hidden}<p>A。<ruby>B<rt>び</rt></ruby></p></body>");
+            assert_eq!(readable_text(&html), "A。B");
+            assert_eq!(source_offset(&html, 1, "B"), 2);
+            assert_eq!(source_offset(&html, 1, "。B"), 1);
+            assert_eq!(source_offset(&html, 2, ""), 3);
+        }
     }
 
     #[test]

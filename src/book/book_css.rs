@@ -125,6 +125,23 @@ mod tests {
     use crate::css::properties::Property;
 
     #[test]
+    fn descriptors_accept_only_named_families_and_whole_weight_ranges() {
+        let sheet = Sheet::parse(
+            r#"
+            @font-face{font-family:serif;src:local(X)}
+            @font-face{font-family:"serif";font-weight:bold normal;src:local(X)}
+            @font-face{font-family:Named;src:local(Y);font-weight:500;font-weight:bolder}
+            @font-face{font-family:Other;src:local(Z);font-weight:400 1001}
+        "#,
+        );
+        assert_eq!(sheet.font_faces.len(), 3);
+        assert_eq!(sheet.font_faces[0].family.as_ref(), "\"serif\"");
+        assert_eq!(sheet.font_faces[0].weight, Some((400, 700)));
+        assert_eq!(sheet.font_faces[1].weight, Some((500, 500)));
+        assert_eq!(sheet.font_faces[2].weight, None);
+    }
+
+    #[test]
     fn a_book_sheet_keeps_other_rules_and_finds_imports_and_font_faces() {
         let limits = Limits {
             vertical: true,

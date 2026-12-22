@@ -503,15 +503,7 @@ pub fn family_names(families: &[computed::Family]) -> Arc<[Box<str>]> {
 
 fn family_name(family: &computed::Family) -> Box<str> {
     match family {
-        computed::Family::Named(name) => {
-            let name = name.to_lowercase();
-            match name.as_str() {
-                "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "system-ui" => {
-                    format!("\"{name}\"").into()
-                }
-                _ => name.into(),
-            }
-        }
+        computed::Family::Named(name) => computed::named_family(name),
         computed::Family::Generic(name) => (*name).into(),
     }
 }

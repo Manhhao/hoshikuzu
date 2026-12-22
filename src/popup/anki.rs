@@ -708,6 +708,45 @@ mod tests {
     }
 
     #[test]
+    fn unusable_glosses_do_not_claim_fields_labels_or_media() {
+        for invalid in [
+            r#"[{"type":"image","path":" "}]"#,
+            r#"[{"type":"structured-content","content":{"tag":"unsupported","path":"lost.png"}}]"#,
+            "[null]",
+            r#"["   "]"#,
+            r#"[{"type":"text","text":""}]"#,
+            r#"[{"type":"broken","path":"orphan.png"}]"#,
+            r#"[{"type":"structured-content","content":{"tag":"span","content":[]}}]"#,
+        ] {
+            let mut term = entry();
+            term.glossaries = vec![
+                glossary("A", invalid),
+                glossary("B", r#"[null,{"type":"broken","path":"bad.png"},"valid"]"#),
+                glossary("B", &image("good.png")),
+            ];
+            let context = FieldContext {
+                card: card_content(card(term), None),
+                dictionaries: [("A", "monolingual"), ("B", "bilingual")]
+                    .into_iter()
+                    .map(|(title, category)| TermDictionary {
+                        title: title.into(),
+                        category: category.into(),
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            for field in ["{glossary-first}", "{monolingual-definition-fallback}"] {
+                let html = context.fill(field);
+                assert!(html.contains("valid"), "{invalid}");
+                assert!(!html.contains("<li></li>"));
+                assert!(html.contains("hoshi_dict_0.png"));
+            }
+            assert_eq!(context.card.media.len(), 1);
+            assert_eq!(context.card.media[0].path, "good.png");
+        }
+    }
+
+    #[test]
     fn fields_fill_placeholders_from_the_card_and_strip_glossary_headers() {
         let glossary = r#"<li data-dictionary="J"><i>(n, J)</i> 本</li>"#;
         let context = FieldContext {

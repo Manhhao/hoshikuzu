@@ -176,6 +176,7 @@ type CachedImage = Option<(ImageKey, Arc<Canvas>)>;
 type MaskSources = FxHashMap<Arc<[u8]>, Option<Rc<MaskSource>>>;
 
 pub struct PopupRenderer {
+    font_revision: u64,
     image: CachedImage,
     masks: MaskSources,
     raster: Box<dyn GlyphRaster>,
@@ -184,6 +185,7 @@ pub struct PopupRenderer {
 impl Default for PopupRenderer {
     fn default() -> PopupRenderer {
         PopupRenderer {
+            font_revision: 0,
             image: None,
             masks: MaskSources::default(),
             raster: raster(false),
@@ -200,6 +202,10 @@ impl PopupRenderer {
         commands: &[Command],
         canvas: &mut Canvas,
     ) {
+        if self.font_revision != 0 && self.font_revision != fonts.revision() {
+            *self = Self::default();
+        }
+        self.font_revision = fonts.revision();
         let mut painter = Painter::new(fonts, files, scale, Some(self.raster.as_mut()));
         painter.cached_image = Some(&mut self.image);
         painter.mask_sources = std::mem::take(&mut self.masks);
@@ -955,7 +961,7 @@ impl<'a> Painter<'a> {
         self.mask_sources
             .entry(Arc::clone(data))
             .or_insert_with(|| {
-                let svg = svg::parse(data, None);
+                let svg = svg::parse(data, Some(self.fonts));
                 match svg {
                     Ok(tree) => Some(Rc::new(MaskSource::Svg(Box::new(tree)))),
                     Err(_) => image::load_from_memory(data)
@@ -1689,13 +1695,13 @@ pub fn fit_svg(bytes: &[u8], max_size: u32, fonts: &Fonts) -> Option<Canvas> {
 }
 
 pub fn decode_image(
-    path: &str,
+    _path: &str,
     bytes: &[u8],
     width: u32,
     height: u32,
     fonts: &Fonts,
 ) -> Option<Canvas> {
-    if is_svg(path) {
+    if svg::svg_prefix(bytes) {
         if width == 0 || height == 0 {
             return None;
         }

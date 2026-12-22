@@ -28,7 +28,7 @@ use crate::font::Fonts;
 use crate::layout;
 use crate::settings::{self, Settings};
 use crate::stats::{Stage, Stats, Unsupported};
-use crate::style::{Style, StyleCache};
+use crate::style::{BoxDisplay, Style, StyleCache};
 use crate::tree::{self, Tree};
 use count::Counts;
 use image_size::read_image_size;
@@ -552,7 +552,7 @@ impl Book {
             Some(data) => data.to_vec(),
             None => self.store.read(&image.path)?,
         };
-        if image.path.to_ascii_lowercase().ends_with(".svg") {
+        if crate::svg::svg_prefix(&bytes) {
             return Some(embedded::with_resources(
                 bytes,
                 &image.path,
@@ -573,12 +573,7 @@ impl Book {
             return Some(image::DynamicImage::ImageLuma8(pixels));
         }
 
-        let pixels = if tree
-            .image(image)?
-            .path
-            .to_ascii_lowercase()
-            .ends_with(".svg")
-        {
+        let pixels = if crate::svg::svg_prefix(&bytes) {
             crate::svg::decode(&bytes)?
         } else if bytes.get(4..8) == Some(b"ftyp") {
             crate::platform::decode_image(&bytes)?
@@ -812,25 +807,46 @@ impl<'a> tree::DocumentNode<'a> for Node<'a, '_> {
         Node::attribute(&self, name)
     }
 
-    fn in_text(self, mut inline: impl FnMut(Self) -> bool) -> bool {
-        for node in self.ancestors().filter(Node::is_element) {
-            if node != self && !inline(node) {
-                break;
-            }
-            for siblings in [node.prev_siblings(), node.next_siblings()] {
-                for sibling in siblings.skip(1) {
-                    if sibling.is_element() && !inline(sibling) {
-                        break;
+    fn in_text(self, mut display: impl FnMut(Self) -> BoxDisplay) -> bool {
+        [true, false].into_iter().any(|forward| {
+            let mut node = self;
+            loop {
+                let sibling = if forward {
+                    node.next_sibling()
+                } else {
+                    node.prev_sibling()
+                };
+                let Some(next) = sibling else {
+                    let Some(parent) = node.parent_element() else {
+                        return false;
+                    };
+                    if display(parent) != BoxDisplay::Inline {
+                        return false;
                     }
-                    if sibling.descendants().any(|n| {
-                        n.is_text() && n.text().is_some_and(|text| !text.trim().is_empty())
-                    }) {
-                        return true;
+                    node = parent;
+                    continue;
+                };
+                node = next;
+                while node.is_element() {
+                    match display(node) {
+                        BoxDisplay::None => break,
+                        BoxDisplay::Block => return false,
+                        _ if node.has_tag_name("br") => return false,
+                        _ => {}
                     }
+                    let child = if forward {
+                        node.first_child()
+                    } else {
+                        node.last_child()
+                    };
+                    let Some(child) = child else { break };
+                    node = child;
+                }
+                if node.is_text() && node.text().is_some_and(|text| !text.trim().is_empty()) {
+                    return true;
                 }
             }
-        }
-        false
+        })
     }
 
     fn wrapped_image(self) -> Option<&'a str> {
@@ -920,6 +936,30 @@ fn add_attributes<'a>(dom: &mut Dom<'a>, id: usize, node: roxmltree::Node<'a, '_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracted_svg_keeps_inherited_element_and_attribute_namespaces() {
+        let html = r#"<body xmlns:s="http://www.w3.org/2000/svg" xmlns:l="http://www.w3.org/1999/xlink">
+            <s:svg viewBox="0 0 40 20" data-title="a > b"><s:image l:href="a.png"/><s:path d="M1 1L2 2"/></s:svg>
+        </body>"#;
+        let doc = Document::parse(html).unwrap();
+        let svg = embedded::svg(doc.root_element().first_element_child().unwrap()).unwrap();
+        let xml = Document::parse(std::str::from_utf8(&svg.bytes).unwrap()).unwrap();
+        let root = xml.root_element();
+        assert!(root.has_tag_name(("http://www.w3.org/2000/svg", "svg")));
+        assert_eq!(root.attribute("data-title"), Some("a > b"));
+        let image = root.first_element_child().unwrap();
+        assert_eq!(
+            image.attribute(("http://www.w3.org/1999/xlink", "href")),
+            Some("a.png")
+        );
+        assert!(
+            image
+                .next_sibling_element()
+                .unwrap()
+                .has_tag_name(("http://www.w3.org/2000/svg", "path"))
+        );
+    }
 
     #[test]
     fn a_chapter_becomes_a_dom_with_every_element_attribute_and_text() {

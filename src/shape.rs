@@ -311,6 +311,7 @@ impl ShapedRuns {
 
 #[derive(Default, PartialEq)]
 pub struct Input {
+    font_revision: u64,
     text: String,
     readings: String,
     spans: Vec<Span>,
@@ -687,7 +688,8 @@ impl Shaper {
     }
 
     fn matches_input(&self, input: &Input, tree: &Tree, source: &Paragraph, block: &Style) -> bool {
-        input.vertical == self.vertical
+        input.font_revision == self.fonts.revision()
+            && input.vertical == self.vertical
             && input.allows_hanging == self.allows_hanging
             && input.is_jlreq == self.is_jlreq
             && input.split_pairs == self.split_pairs
@@ -725,6 +727,7 @@ impl Shaper {
         };
 
         Input {
+            font_revision: self.fonts.revision(),
             text: tree.text[source.text.start as usize..source.text.end as usize].to_string(),
             readings,
             spans: source.spans.clone(),

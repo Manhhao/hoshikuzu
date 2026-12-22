@@ -860,8 +860,41 @@ pub enum FontSource {
 pub struct FontFace {
     pub family: Box<str>,
     pub sources: Vec<FontSource>,
-    pub weight: Option<u16>,
+    pub weight: Option<(u16, u16)>,
     pub italic: bool,
+}
+
+fn absolute_weight(input: &mut Parser) -> Result<u16, ParseError<()>> {
+    let context = super::values::Context::detached();
+    let weight =
+        super::types::parse_font_weight(input, &context).map_err(|_| ParseError::custom(()))?;
+    if weight < 1.0 {
+        return Err(ParseError::custom(()));
+    }
+    Ok(weight.round() as u16)
+}
+
+fn face_weight(input: &mut Parser) -> Result<Option<(u16, u16)>, ParseError<()>> {
+    if input.try_parse(|p| p.expect_ident_matching("auto")).is_ok() {
+        return Ok(None);
+    }
+    let first = absolute_weight(input)?;
+    let last = if input.is_exhausted() {
+        first
+    } else {
+        absolute_weight(input)?
+    };
+    Ok(Some((first.min(last), first.max(last))))
+}
+
+fn face_family(input: &mut Parser) -> Result<Box<str>, ParseError<()>> {
+    let context = super::values::Context::detached();
+    let families =
+        super::types::parse_font_family(input, &context).map_err(|_| ParseError::custom(()))?;
+    match &*families {
+        [super::types::Family::Named(name)] => Ok(super::types::named_family(name)),
+        _ => Err(ParseError::custom(())),
+    }
 }
 
 fn font_name(input: &mut Parser) -> Result<Box<str>, ParseError<()>> {
@@ -892,17 +925,9 @@ fn font_face(input: &mut Parser) -> Option<FontFace> {
             let key = value.expect_ident_cloned()?;
             value.expect_colon()?;
             match_ignore_ascii_case! { &key,
-                "font-family" => face.family = font_name(value)?.to_ascii_lowercase().into(),
+                "font-family" => face.family = value.parse_entirely(face_family)?,
                 "src" => face.sources = value.parse_comma_separated_ignoring_errors(font_source),
-                "font-weight" => {
-                    face.weight = if let Ok(weight) = value.try_parse(Parser::expect_integer) {
-                        Some(weight.clamp(1, 1000) as u16)
-                    } else if value.expect_ident()?.eq_ignore_ascii_case("bold") {
-                        Some(700)
-                    } else {
-                        Some(400)
-                    }
-                },
+                "font-weight" => face.weight = value.parse_entirely(face_weight)?,
                 "font-style" => face.italic = !value.expect_ident()?.eq_ignore_ascii_case("normal"),
                 _ => {}
             }

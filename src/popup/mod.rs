@@ -998,7 +998,11 @@ mod tests {
 
         assert_eq!(with_class("kanji-separator").len(), 1);
         assert_eq!(with_class("kanji-reading-label").len(), 2);
-        assert_eq!(with_class("glossary-group").len(), 2);
+        let dictionaries: Vec<_> = with_class("glossary-group")
+            .into_iter()
+            .map(|id| document.attribute(id, "data-dictionary"))
+            .collect();
+        assert_eq!(dictionaries, [Some("A"), Some("B")]);
         assert_eq!(
             document
                 .computed_style(with_class("kanji")[0])

@@ -98,17 +98,30 @@ impl<'a> DocumentFonts<'a> {
             let Some(faces) = self.families.get(&*style.family[index]) else {
                 continue;
             };
-            let mut choices: Vec<_> = faces.iter().rev().collect();
-            choices.sort_by_key(|(_, face)| {
+            let mut choices: Vec<_> = faces
+                .iter()
+                .rev()
+                .map(|(base, face)| {
+                    let weight = face.weight.map(|(min, max)| style.weight.clamp(min, max));
+                    (*base, *face, weight)
+                })
+                .collect();
+            choices.sort_by_key(|(_, face, weight)| {
                 (
                     face.italic != style.italic,
-                    weight_order(style.weight, face.weight.unwrap_or(400)),
+                    weight_order(style.weight, weight.unwrap_or(400)),
                 )
             });
-            let family = choices.into_iter().find_map(|(base, face)| {
-                face.sources.iter().find_map(|source| match source {
-                    FontSource::Local(name) => fonts.local_family(name, style.weight),
-                    FontSource::Url(href) => fonts.register_resource(store.font(base, href)?),
+            let family = choices.into_iter().find_map(|(base, face, weight)| {
+                let weight = weight.unwrap_or(style.weight);
+                face.sources.iter().find_map(|source| {
+                    let family = match source {
+                        FontSource::Local(name) => fonts.local_family(name, weight)?,
+                        FontSource::Url(href) => {
+                            fonts.register_resource(store.font(base, href)?)?
+                        }
+                    };
+                    fonts.document_family(family, style.weight, weight)
                 })
             });
             if let Some(name) = family {

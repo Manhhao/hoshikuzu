@@ -4,7 +4,7 @@ use std::borrow::Borrow;
 
 use super::FxHashMap;
 use super::content::{ContentElement, ContentNode, GlossItem, ImageData, STYLE_PROPERTIES};
-use super::mining::DictionaryMedia;
+use super::mining::CardMedia;
 use crate::css::dom::Dom;
 
 const KANJI_RANGES: &[(u32, u32)] = &[(0x4e00, 0x9fff), (0x3400, 0x4dbf), (0xf900, 0xfaff)];
@@ -300,7 +300,7 @@ pub struct Builder<'a> {
     pub dom: &'a mut Dom<'static>,
     pub dictionary: String,
     pub scale: f32,
-    pub media: Option<&'a [DictionaryMedia]>,
+    pub(super) media: Option<&'a mut CardMedia>,
     pub files: Option<&'a dyn super::commands::Files>,
 }
 
@@ -366,7 +366,10 @@ impl Builder<'_> {
     }
 
     fn image_from_data(&mut self, parent: usize, data: &ImageData<'_>) {
-        let media_file = self.media_file(data.path.as_deref());
+        let media_file = self
+            .media
+            .as_deref_mut()
+            .map(|media| media.filename(&self.dictionary, data.path.as_deref()?));
         if media_file == Some(None) {
             self.dom.add_text(
                 parent,
@@ -422,17 +425,6 @@ impl Builder<'_> {
             width,
             inverse_aspect_ratio,
         );
-    }
-
-    fn media_file(&self, path: Option<&str>) -> Option<Option<String>> {
-        self.media.map(|media| {
-            media
-                .iter()
-                .rfind(|item| {
-                    item.dictionary == self.dictionary && Some(item.path.as_str()) == path
-                })
-                .map(|item| item.filename.clone())
-        })
     }
 
     fn image_proportions(&self, data: &ImageData<'_>) -> (f64, f64, bool) {
@@ -918,12 +910,7 @@ impl Builder<'_> {
         );
 
         for entry in &kanji.entries {
-            let details = self.element(sections, "details", Some("glossary-group"));
-            self.dom.set_attribute(details, "open", "");
-
-            let summary = self.element(details, "summary", Some("dict-label"));
-            let label = self.element(summary, "span", Some("dict-name"));
-            self.dom.add_text(label, entry.dict_name.clone());
+            let details = self.summary(sections, &entry.dict_name, true);
 
             let wrapper = self.element(details, "div", None);
             self.dom
@@ -1563,31 +1550,9 @@ pub fn image_size(bytes: &[u8]) -> Option<(f64, f64)> {
             .map(|(width, height)| (width as f64, height as f64));
     }
 
-    let text = String::from_utf8_lossy(bytes);
-    let start = text.find("<svg")? + 4;
-    let tag = &text[start..start + text[start..].find('>')?];
-    let attribute = |name: &str| {
-        let mut rest = tag;
-        while let Some(index) = rest.find(name) {
-            let (before, after) = (&rest[..index], rest[index + name.len()..].trim_start());
-            rest = &rest[index + name.len()..];
-
-            if !before.ends_with(char::is_whitespace) {
-                continue;
-            }
-
-            let Some(after) = after.strip_prefix('=').map(str::trim_start) else {
-                continue;
-            };
-            let Some(quote) = after.chars().next().filter(|ch| *ch == '"' || *ch == '\'') else {
-                continue;
-            };
-
-            return after[1..].find(quote).map(|end| &after[1..1 + end]);
-        }
-
-        None
-    };
+    let doc = crate::svg::document(bytes)?;
+    let root = doc.root_element();
+    let attribute = |name: &str| root.attribute(name);
     let length = |name: &str| {
         let value = attribute(name)?.trim();
         let number = value.strip_suffix("px").unwrap_or(value);

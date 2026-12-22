@@ -238,10 +238,27 @@ impl Face {
 type FallbackFaces = FxHashMap<(FaceId, u16, char, bool), Option<FaceId>>;
 type RecentStack = (Arc<[Box<str>]>, u16, u16);
 
+struct FontRevision(u64);
+
+impl FontRevision {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl Clone for FontRevision {
+    fn clone(&self) -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Clone)]
 pub struct Fonts {
     pub faces: Vec<Face>,
     pub version: u32,
+    revision: FontRevision,
     stacks: Vec<Vec<FaceId>>,
     stack_weights: Vec<u16>,
     stack_faces: FxHashMap<(u16, char, bool), FaceId>,
@@ -336,6 +353,26 @@ impl Fonts {
     }
 
     #[cfg(feature = "books")]
+    pub(crate) fn document_family(
+        &mut self,
+        family: Box<str>,
+        requested: u16,
+        weight: u16,
+    ) -> Option<Box<str>> {
+        if requested == weight {
+            return Some(family);
+        }
+        let face = self.load_face(&family, weight, None)?;
+        if self.faces[face as usize].weight.is_none() {
+            return Some(family);
+        }
+        let name = format!("-embedded-face-{face}");
+        self.loaded_faces
+            .insert((name.clone(), requested, None), Some(face));
+        Some(name.into())
+    }
+
+    #[cfg(feature = "books")]
     pub(crate) fn register_resource(&mut self, file: Blob<u8>) -> Option<Box<str>> {
         let family = format!("-embedded-{}", file.id());
         if self.collection.family_id(&family).is_none() {
@@ -383,6 +420,7 @@ impl Fonts {
         Fonts {
             faces: Vec::new(),
             version: 0,
+            revision: FontRevision::new(),
             stacks: Vec::new(),
             stack_weights: Vec::new(),
             stack_faces: FxHashMap::default(),
@@ -438,13 +476,22 @@ impl Fonts {
     fn remember_family(&mut self, name: String) {
         self.loaded_faces
             .retain(|(family, _, _), _| *family != name);
+        self.invalidate_stacks();
+        if !self.registered.contains(&name) {
+            self.registered.push(name);
+        }
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.0
+    }
+
+    fn invalidate_stacks(&mut self) {
         self.stack_ids.clear();
         self.recent_stacks = [None, None, None, None];
         self.fallbacks.clear();
         self.version += 1;
-        if !self.registered.contains(&name) {
-            self.registered.push(name);
-        }
+        self.revision = FontRevision::new();
     }
 
     fn registered_face(&mut self, ch: char, is_emoji: bool, weight: u16) -> Option<FaceId> {
@@ -456,10 +503,10 @@ impl Fonts {
     }
 
     pub fn add_alias(&mut self, family: &str, locals: &[Box<str>]) {
-        self.aliases
-            .entry(family.into())
-            .or_insert_with(|| locals.to_vec());
-        self.recent_stacks = [None, None, None, None];
+        if !self.aliases.contains_key(family) {
+            self.aliases.insert(family.into(), locals.to_vec());
+            self.invalidate_stacks();
+        }
     }
 
     fn load_face(
