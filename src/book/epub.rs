@@ -24,6 +24,7 @@ pub struct Package {
     pub directory: String,
     pub title: Option<String>,
     pub author: Option<String>,
+    pub language: Option<String>,
     pub cover_id: Option<String>,
     pub resources: Vec<Resource>,
     pub spine_items: Vec<SpineItem>,
@@ -179,6 +180,9 @@ impl Epub {
                 .next()
                 .map(|title| title.value().to_string()),
             author,
+            language: metadata
+                .language()
+                .map(|language| language.value().to_string()),
             cover_id: metadata
                 .by_property("cover")
                 .last()
