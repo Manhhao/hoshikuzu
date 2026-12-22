@@ -192,6 +192,11 @@ impl Popup {
         self.settings = settings;
     }
 
+    pub fn add_base_css(&mut self, css: &str) {
+        self.base_sheets
+            .push((Origin::Author, Arc::new(Sheet::parse(css))));
+    }
+
     pub fn add_dictionary_css(&mut self, name: &str, css: &str) {
         if self
             .dictionaries
@@ -1078,6 +1083,42 @@ mod tests {
         );
         assert!(!from_host.is_empty());
         assert_eq!(from_host, from_content);
+    }
+
+    #[test]
+    fn host_defaults_follow_the_base_sheet_and_precede_custom_styles() {
+        let mut popup = Popup::new((400.0, 300.0), 1.0, &defaults());
+        let entry = LookupResult {
+            glossaries: vec![GlossaryEntry {
+                dictionary: "D".into(),
+                content: r#"["x"]"#.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let shadows = |popup: &Popup| {
+            let document = popup.styled_entry(&entry, 0, 366.0);
+            let group = (0..document.dom.nodes.len())
+                .find(|&id| document.tag(id) == "details")
+                .unwrap();
+            document
+                .computed_style(group)
+                .unwrap()
+                .effects
+                .box_shadow
+                .len()
+        };
+
+        assert!(shadows(&popup) > 0);
+        popup.add_base_css(".glossary-group { box-shadow: none; }");
+        popup.flush_stylesheets();
+        assert_eq!(shadows(&popup), 0);
+        popup.set_settings(PopupSettings {
+            custom_css: ".glossary-group { box-shadow: 0 2px 4px black; }".into(),
+            ..PopupSettings::default()
+        });
+        popup.flush_stylesheets();
+        assert_eq!(shadows(&popup), 1);
     }
 
     #[test]

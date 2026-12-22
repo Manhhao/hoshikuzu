@@ -378,6 +378,7 @@ impl<'a> Painter<'a> {
                 ]
             }
         };
+        let colors = shadow_colors(color);
         let mut pieces = Vec::new();
 
         for (source_y, piece_height, y, shown_height) in
@@ -390,17 +391,12 @@ impl<'a> Painter<'a> {
                     .into_iter()
                     .filter(|c| c.1 > 0)
             {
-                let mut pixels = vec![0; (piece_width * piece_height * 4) as usize];
-
-                for (row, column) in (0..piece_height)
-                    .flat_map(|row| (0..piece_width).map(move |column| (row, column)))
-                {
-                    blend(
-                        &mut pixels,
-                        ((row * piece_width + column) * 4) as usize,
-                        color,
-                        coverage[((source_y + row) * coverage_width + source_x + column) as usize],
-                    );
+                let mut pixels = Vec::with_capacity((piece_width * piece_height * 4) as usize);
+                for row in source_y..source_y + piece_height {
+                    let start = (row * coverage_width + source_x) as usize;
+                    for &value in &coverage[start..][..piece_width as usize] {
+                        pixels.extend_from_slice(&colors[value as usize]);
+                    }
                 }
 
                 if pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0) {
@@ -1677,16 +1673,12 @@ fn add_drop_shadow(canvas: &mut Canvas, offset: (f32, f32), deviation: f32, colo
     }
 }
 
-fn blend(pixels: &mut [u8], index: usize, color: [u8; 4], coverage: u8) {
-    let alpha = color[3] as u32 * coverage as u32 / 255;
-
-    for k in 0..3 {
-        let under = pixels[index + k] as u32;
-        pixels[index + k] = ((color[k] as u32 * alpha + under * (255 - alpha) + 127) / 255) as u8;
-    }
-
-    let under = pixels[index + 3] as u32;
-    pixels[index + 3] = (alpha + (under * (255 - alpha) + 127) / 255) as u8;
+fn shadow_colors([r, g, b, a]: [u8; 4]) -> [[u8; 4]; 256] {
+    std::array::from_fn(|coverage| {
+        let alpha = a as u32 * coverage as u32 / 255;
+        let channel = |c: u8| ((c as u32 * alpha + 127) / 255) as u8;
+        [channel(r), channel(g), channel(b), alpha as u8]
+    })
 }
 
 type SvgFontsKey = (Vec<(String, Option<String>)>, &'static str, &'static str);
