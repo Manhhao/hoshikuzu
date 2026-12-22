@@ -2035,10 +2035,14 @@ impl LayoutPass<'_> {
             );
             let options = Options {
                 kinsoku: settings.kinsoku,
+                line_end: settings.line_end,
                 is_books_reduction: settings.reduction == Reduction::Books,
                 hanging: settings.hanging,
                 bracket: settings.bracket,
                 overhang: settings.overhang,
+                ruby_distribution: settings.ruby_distribution,
+                ruby_edge: settings.ruby_edge,
+                jukugo: settings.jukugo,
                 mono_ruby: if vertical {
                     settings.mono_ruby
                 } else {
@@ -2896,6 +2900,12 @@ fn lay_out_area(
     };
 
     shaper.is_jlreq = settings.is_jlreq();
+    shaper.split_pairs = match settings.kinsoku {
+        jlreq::Kinsoku::Newspaper | jlreq::Kinsoku::Loose if shaper.is_jlreq => {
+            Some(settings.kinsoku)
+        }
+        _ => None,
+    };
     let timer = Stats::start();
     if FontShaping::SHAPES_IN_BATCHES {
         shaper.vertical = vertical_writing;

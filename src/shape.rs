@@ -321,6 +321,7 @@ pub struct Input {
     vertical: bool,
     allows_hanging: bool,
     is_jlreq: bool,
+    split_pairs: Option<jlreq::Kinsoku>,
     needs_ink: bool,
 }
 
@@ -623,6 +624,7 @@ pub struct Shaper {
     pub vertical: bool,
     pub allows_hanging: bool,
     pub is_jlreq: bool,
+    pub(crate) split_pairs: Option<jlreq::Kinsoku>,
     needs_ink: bool,
     pub atom_sizes: Vec<(f32, f32)>,
     clusters: Vec<Cluster>,
@@ -651,6 +653,7 @@ impl Shaper {
             vertical,
             allows_hanging,
             is_jlreq: false,
+            split_pairs: None,
             needs_ink: false,
             atom_sizes: Vec::new(),
             clusters: Vec::new(),
@@ -685,6 +688,7 @@ impl Shaper {
         input.vertical == self.vertical
             && input.allows_hanging == self.allows_hanging
             && input.is_jlreq == self.is_jlreq
+            && input.split_pairs == self.split_pairs
             && input.nowrap == nowrap(block)
             && input.needs_ink == needs_ink(self.is_jlreq, source, block)
             && input.atom_sizes == self.atom_sizes
@@ -729,6 +733,7 @@ impl Shaper {
             vertical: self.vertical,
             allows_hanging: self.allows_hanging,
             is_jlreq: self.is_jlreq,
+            split_pairs: self.split_pairs,
             needs_ink: needs_ink(self.is_jlreq, source, block),
         }
     }
@@ -1939,7 +1944,11 @@ impl Shaper {
 
                 let touches_space =
                     ch == ' ' || (start > 0 && text.as_bytes()[start as usize - 1] == b' ');
-                let separate = touches_space || matches!(kind, RunKind::Break | RunKind::Atom);
+                let separate = touches_space
+                    || matches!(kind, RunKind::Break | RunKind::Atom)
+                    || self.split_pairs.is_some_and(|level| {
+                        !tcy && slice[..k].ends_with(ch) && jlreq::splits_pair(ch, level)
+                    });
                 let joins = |run: &Run| {
                     run.kind == kind
                         && run.level == level
