@@ -147,8 +147,9 @@ unsafe extern "C" {
         bitmap_info: u32,
     ) -> CFTypeRef;
     fn CGContextRelease(context: CFTypeRef);
+    fn CGContextSaveGState(context: CFTypeRef);
+    fn CGContextRestoreGState(context: CFTypeRef);
     fn CGContextSetRGBFillColor(context: CFTypeRef, red: f64, green: f64, blue: f64, alpha: f64);
-    fn CGContextFillRect(context: CFTypeRef, rect: CGRect);
     fn CGContextConcatCTM(context: CFTypeRef, transform: CGAffineTransform);
     fn CGContextSetAllowsFontSmoothing(context: CFTypeRef, on: bool);
     fn CGContextSetShouldSmoothFonts(context: CFTypeRef, on: bool);
@@ -1040,6 +1041,7 @@ pub struct CoreTextRaster {
     faces: Vec<(FontBytes, CFTypeRef)>,
     fonts: FxHashMap<(FaceId, u32), CFTypeRef>,
     masks: FxHashMap<GlyphKey, Mask>,
+    scratch: ScratchContext,
 }
 
 unsafe impl Send for CoreTextRaster {}
@@ -1054,52 +1056,48 @@ impl GlyphRaster for CoreTextRaster {
 
     fn mask(&mut self, key: GlyphKey) -> &Mask {
         let font = self.font(key);
+        let scratch = &mut self.scratch;
         self.masks
             .entry(key)
-            .or_insert_with(|| unsafe { draw_glyph(font, key) })
+            .or_insert_with(|| unsafe { scratch.draw_one(font, key) })
     }
 
     fn prepare(&mut self, keys: &[GlyphKey]) {
         let mut seen = FxHashSet::default();
-        let mut missing: Vec<(SharedFont, GlyphKey)> = Vec::new();
+        let mut groups: FxHashMap<(FaceId, u32, u16, bool, bool), Vec<GlyphKey>> =
+            FxHashMap::default();
+        let mut total = 0usize;
 
         for &key in keys {
             if !self.masks.contains_key(&key) && seen.insert(key) {
-                missing.push((SharedFont(self.font(key)), key));
+                groups
+                    .entry((key.face, key.size, key.x_scale, key.sideways, key.light))
+                    .or_default()
+                    .push(key);
+                total += 1;
             }
         }
 
-        let chunk_size = missing
-            .len()
-            .div_ceil(std::thread::available_parallelism().map_or(1, usize::from))
-            .max(16);
-
-        if missing.len() <= chunk_size {
-            self.masks.extend(
-                missing
-                    .iter()
-                    .map(|(font, key)| (*key, unsafe { draw_glyph(font.0, *key) })),
-            );
+        if total == 0 {
             return;
         }
 
-        let drawn: Vec<Vec<(GlyphKey, Mask)>> = std::thread::scope(|scope| {
-            let draw_part = |part: &[(SharedFont, GlyphKey)]| {
-                part.iter()
-                    .map(|(font, key)| (*key, unsafe { draw_glyph(font.0, *key) }))
-                    .collect()
-            };
-            let threads: Vec<_> = missing
-                .chunks(chunk_size)
-                .map(|part| scope.spawn(move || draw_part(part)))
-                .collect();
-            threads
-                .into_iter()
-                .map(|thread| thread.join().unwrap())
-                .collect()
-        });
-
-        self.masks.extend(drawn.into_iter().flatten());
+        let mut out = Vec::with_capacity(total);
+        for ((face, size, _, _, _), group) in groups {
+            let font = self.font(GlyphKey {
+                face,
+                size,
+                id: 0,
+                x_scale: 1024,
+                sideways: false,
+                light: false,
+                subpixel_x: 0,
+                subpixel_y: 0,
+            });
+            out.clear();
+            unsafe { self.scratch.draw_batch(font, &group, &mut out) };
+            self.masks.extend(out.drain(..));
+        }
     }
 }
 
@@ -1108,117 +1106,289 @@ struct SharedFont(CFTypeRef);
 unsafe impl Send for SharedFont {}
 unsafe impl Sync for SharedFont {}
 
-unsafe fn draw_glyph(font: CFTypeRef, key: GlyphKey) -> Mask {
-    unsafe {
-        let glyph = key.id as u16;
-        let ink = CTFontGetBoundingRectsForGlyphs(font, 0, &glyph, null_mut(), 1);
+struct ScratchContext {
+    space: CFTypeRef,
+    context: CFTypeRef,
+    pixels: Box<[u8]>,
+    width: usize,
+    height: usize,
+    light: Option<bool>,
+}
 
-        if ink.size.width <= 0.0 || ink.size.height <= 0.0 {
-            return Mask::default();
+impl Default for ScratchContext {
+    fn default() -> Self {
+        Self {
+            space: null(),
+            context: null(),
+            pixels: Box::new([]),
+            width: 0,
+            height: 0,
+            light: None,
+        }
+    }
+}
+
+impl Drop for ScratchContext {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.context.is_null() {
+                CGContextRelease(self.context);
+            }
+            if !self.space.is_null() {
+                CGColorSpaceRelease(self.space);
+            }
+        }
+    }
+}
+
+struct PlacedGlyph {
+    key: GlyphKey,
+    slot_x: usize,
+    slot_y: usize,
+    left: i32,
+    top: i32,
+    width: usize,
+    height: usize,
+    dx: f64,
+    dy: f64,
+}
+
+impl ScratchContext {
+    unsafe fn ensure(&mut self, width: usize, height: usize) {
+        if width <= self.width && height <= self.height {
+            return;
+        }
+        unsafe {
+            if !self.context.is_null() {
+                CGContextRelease(self.context);
+                self.context = null();
+            }
+            if self.space.is_null() {
+                self.space = CGColorSpaceCreateDeviceRGB();
+            }
+            self.width = width.max(self.width).max(128);
+            self.height = height.max(self.height).max(128);
+            self.pixels = vec![0u8; self.width * self.height * 4].into_boxed_slice();
+            self.context = CGBitmapContextCreate(
+                self.pixels.as_mut_ptr(),
+                self.width,
+                self.height,
+                8,
+                self.width * 4,
+                self.space,
+                BGRX,
+            );
+            CGContextSetAllowsFontSmoothing(self.context, true);
+            CGContextSetShouldSmoothFonts(self.context, true);
+            CGContextSetAllowsFontSubpixelPositioning(self.context, true);
+            CGContextSetShouldSubpixelPositionFonts(self.context, true);
+            CGContextSetAllowsFontSubpixelQuantization(self.context, false);
+            CGContextSetShouldSubpixelQuantizeFonts(self.context, false);
+            self.light = None;
+        }
+    }
+
+    unsafe fn draw_one(&mut self, font: CFTypeRef, key: GlyphKey) -> Mask {
+        let mut out = Vec::with_capacity(1);
+        unsafe { self.draw_batch(font, &[key], &mut out) };
+        out.pop().map_or_else(Mask::default, |(_, mask)| mask)
+    }
+
+    unsafe fn draw_batch(
+        &mut self,
+        font: CFTypeRef,
+        keys: &[GlyphKey],
+        out: &mut Vec<(GlyphKey, Mask)>,
+    ) {
+        if keys.is_empty() {
+            return;
         }
 
-        let (dx, dy) = (key.subpixel_x as f64 / 4.0, key.subpixel_y as f64 / 4.0);
-        let x_scale = key.x_scale as f64 / 1024.0;
-        let (x0, y0, x1, y1) = if key.sideways {
-            (
-                ink.origin.y,
-                ink.origin.x,
-                ink.origin.y + ink.size.height,
-                ink.origin.x + ink.size.width,
-            )
-        } else {
-            (
-                ink.origin.x * x_scale,
-                -ink.origin.y - ink.size.height,
-                (ink.origin.x + ink.size.width) * x_scale,
-                -ink.origin.y,
-            )
-        };
+        let first = keys[0];
+        let x_scale = first.x_scale as f64 / 1024.0;
+        let sideways = first.sideways;
+        let light = first.light;
 
-        let (left, top) = ((x0 + dx).floor() as i32 - 2, (y0 + dy).floor() as i32 - 2);
-        let (width, height) = (
-            ((x1 + dx).ceil() as i32 - left + 2) as usize,
-            ((y1 + dy).ceil() as i32 - top + 2) as usize,
-        );
+        unsafe {
+            let glyph_ids: Vec<u16> = keys.iter().map(|key| key.id as u16).collect();
+            let mut rects = vec![CGRect::default(); keys.len()];
+            CTFontGetBoundingRectsForGlyphs(
+                font,
+                0,
+                glyph_ids.as_ptr(),
+                rects.as_mut_ptr(),
+                glyph_ids.len() as isize,
+            );
 
-        let mut pixels = vec![0u8; width * height * 4];
-        let space = CGColorSpaceCreateDeviceRGB();
-        let context = CGBitmapContextCreate(
-            pixels.as_mut_ptr(),
-            width,
-            height,
-            8,
-            width * 4,
-            space,
-            BGRX,
-        );
+            const MAX_WIDTH: usize = 1024;
+            let (mut cursor_x, mut cursor_y, mut row_h, mut atlas_w) = (0, 0, 0, 0);
+            let mut placed = Vec::with_capacity(keys.len());
+            let mut draw_ids = Vec::with_capacity(keys.len());
 
-        let background = if key.light { 0.0 } else { 1.0 };
-        CGContextSetRGBFillColor(context, background, background, background, 1.0);
-        CGContextFillRect(
-            context,
-            CGRect {
-                origin: CGPoint::default(),
-                size: CGSize {
-                    width: width as f64,
-                    height: height as f64,
-                },
-            },
-        );
+            for (&key, &ink) in keys.iter().zip(&rects) {
+                if ink.size.width <= 0.0 || ink.size.height <= 0.0 {
+                    out.push((key, Mask::default()));
+                    continue;
+                }
 
-        CGContextSetRGBFillColor(
-            context,
-            1.0 - background,
-            1.0 - background,
-            1.0 - background,
-            1.0,
-        );
-        CGContextSetAllowsFontSmoothing(context, true);
-        CGContextSetShouldSmoothFonts(context, true);
-        CGContextSetAllowsFontSubpixelPositioning(context, true);
-        CGContextSetShouldSubpixelPositionFonts(context, true);
-        CGContextSetAllowsFontSubpixelQuantization(context, false);
-        CGContextSetShouldSubpixelQuantizeFonts(context, false);
+                let (dx, dy) = (key.subpixel_x as f64 / 4.0, key.subpixel_y as f64 / 4.0);
+                let (x0, y0, x1, y1) = if sideways {
+                    (
+                        ink.origin.y,
+                        ink.origin.x,
+                        ink.origin.y + ink.size.height,
+                        ink.origin.x + ink.size.width,
+                    )
+                } else {
+                    (
+                        ink.origin.x * x_scale,
+                        -ink.origin.y - ink.size.height,
+                        (ink.origin.x + ink.size.width) * x_scale,
+                        -ink.origin.y,
+                    )
+                };
 
-        let (tx, ty) = (dx - left as f64, height as f64 - dy + top as f64);
-        let transform = if key.sideways {
-            CGAffineTransform {
-                a: 0.0,
-                b: -1.0,
-                c: 1.0,
-                d: 0.0,
-                tx,
-                ty,
+                let (left, top) = ((x0 + dx).floor() as i32 - 2, (y0 + dy).floor() as i32 - 2);
+                let (width, height) = (
+                    ((x1 + dx).ceil() as i32 - left + 2) as usize,
+                    ((y1 + dy).ceil() as i32 - top + 2) as usize,
+                );
+
+                if cursor_x > 0 && cursor_x + width > MAX_WIDTH {
+                    cursor_y += row_h;
+                    cursor_x = 0;
+                    row_h = 0;
+                }
+
+                let (slot_x, slot_y) = (cursor_x, cursor_y);
+                cursor_x += width;
+                row_h = row_h.max(height);
+                atlas_w = atlas_w.max(cursor_x);
+
+                draw_ids.push(key.id as u16);
+                placed.push(PlacedGlyph {
+                    key,
+                    slot_x,
+                    slot_y,
+                    left,
+                    top,
+                    width,
+                    height,
+                    dx,
+                    dy,
+                });
             }
-        } else {
-            CGAffineTransform {
-                a: x_scale,
-                b: 0.0,
-                c: 0.0,
-                d: 1.0,
-                tx,
-                ty,
+
+            if placed.is_empty() {
+                return;
             }
-        };
 
-        CGContextConcatCTM(context, transform);
-        CTFontDrawGlyphs(font, &glyph, &CGPoint::default(), 1, context);
-        CGContextRelease(context);
-        CGColorSpaceRelease(space);
+            let atlas_h = cursor_y + row_h;
+            self.ensure(atlas_w, atlas_h);
 
-        let coverage = pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|pixel| if key.light { pixel[1] } else { 255 - pixel[1] })
-            .collect();
+            let bg = if light { 0x00 } else { 0xff };
+            let stride = self.width * 4;
+            for row in 0..atlas_h {
+                self.pixels[row * stride..row * stride + atlas_w * 4].fill(bg);
+            }
 
-        Mask {
-            left,
-            top,
-            width: width as u32,
-            height: height as u32,
-            coverage,
+            if self.light != Some(light) {
+                let fg = if light { 1.0 } else { 0.0 };
+                CGContextSetRGBFillColor(self.context, fg, fg, fg, 1.0);
+                self.light = Some(light);
+            }
+
+            let positions: Vec<CGPoint> = placed
+                .iter()
+                .map(|glyph| {
+                    let tx = glyph.slot_x as f64 + glyph.dx - glyph.left as f64;
+                    let ty = (self.height - glyph.slot_y) as f64 - glyph.dy + glyph.top as f64;
+                    if sideways {
+                        CGPoint { x: -ty, y: tx }
+                    } else {
+                        CGPoint {
+                            x: tx / x_scale,
+                            y: ty,
+                        }
+                    }
+                })
+                .collect();
+
+            CGContextSaveGState(self.context);
+            if sideways {
+                CGContextConcatCTM(
+                    self.context,
+                    CGAffineTransform {
+                        a: 0.0,
+                        b: -1.0,
+                        c: 1.0,
+                        d: 0.0,
+                        tx: 0.0,
+                        ty: 0.0,
+                    },
+                );
+            } else if first.x_scale != 1024 {
+                CGContextConcatCTM(
+                    self.context,
+                    CGAffineTransform {
+                        a: x_scale,
+                        b: 0.0,
+                        c: 0.0,
+                        d: 1.0,
+                        tx: 0.0,
+                        ty: 0.0,
+                    },
+                );
+            }
+            CTFontDrawGlyphs(
+                font,
+                draw_ids.as_ptr(),
+                positions.as_ptr(),
+                draw_ids.len(),
+                self.context,
+            );
+            CGContextRestoreGState(self.context);
+
+            for glyph in placed {
+                let (mut min_x, mut max_x, mut min_y, mut max_y) =
+                    (glyph.width, 0, glyph.height, 0);
+                for row in 0..glyph.height {
+                    let start = (glyph.slot_y + row) * stride + glyph.slot_x * 4;
+                    let line = &self.pixels[start..start + glyph.width * 4];
+                    for (col, pixel) in line.as_chunks::<4>().0.iter().enumerate() {
+                        if pixel[1] != bg {
+                            min_x = min_x.min(col);
+                            max_x = max_x.max(col + 1);
+                            min_y = min_y.min(row);
+                            max_y = max_y.max(row + 1);
+                        }
+                    }
+                }
+
+                if min_x >= max_x {
+                    out.push((glyph.key, Mask::default()));
+                    continue;
+                }
+
+                let (trim_w, trim_h) = (max_x - min_x, max_y - min_y);
+                let mut coverage = Vec::with_capacity(trim_w * trim_h);
+                for row in min_y..max_y {
+                    let start = (glyph.slot_y + row) * stride + (glyph.slot_x + min_x) * 4;
+                    let line = &self.pixels[start..start + trim_w * 4];
+                    coverage.extend(line.as_chunks::<4>().0.iter().map(|pixel| pixel[1] ^ bg));
+                }
+
+                out.push((
+                    glyph.key,
+                    Mask {
+                        left: glyph.left + min_x as i32,
+                        top: glyph.top + min_y as i32,
+                        width: trim_w as u32,
+                        height: trim_h as u32,
+                        coverage,
+                    },
+                ));
+            }
         }
     }
 }
