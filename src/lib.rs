@@ -14,6 +14,8 @@ pub mod font;
 pub mod geom;
 pub mod layout;
 pub mod paint;
+#[cfg(any(feature = "books", feature = "popup"))]
+mod pictures;
 #[cfg(feature = "tools")]
 pub mod platform;
 #[cfg(not(feature = "tools"))]

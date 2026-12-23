@@ -15,6 +15,7 @@ use crate::paint::{
     Canvas, Extend, GlyphKey, GlyphRaster, Gradient, GradientShape, ImagePaint, Mask,
     OutlineRaster, Paint, grey,
 };
+use crate::pictures;
 use crate::platform;
 
 use super::commands::{
@@ -1712,12 +1713,7 @@ pub fn decode_image(
         return Some(render_usvg(&tree, transform, width, height));
     }
 
-    let image = if image::guess_format(bytes).ok() == Some(image::ImageFormat::Avif) {
-        platform::decode_image(bytes)?
-    } else {
-        image::load_from_memory(bytes).ok()?.to_rgba8()
-    };
-    Some(premultiplied(image))
+    Some(premultiplied(pictures::decode(bytes, width.max(height))?))
 }
 
 fn apply_filter(filter: &LayerFilter, canvas: &mut Canvas, scale: f32) {

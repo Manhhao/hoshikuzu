@@ -5,6 +5,7 @@ use usvg::fontdb;
 
 use crate::font::Fonts;
 use crate::paint::{Canvas, Extend, Gradient, GradientShape, ImagePaint, Mask, Paint};
+use crate::pictures;
 use crate::platform::FONT_DIRECTORIES;
 
 static SYSTEM_FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
@@ -154,15 +155,17 @@ pub(crate) fn parse(
 #[cfg(feature = "books")]
 pub(crate) fn decode(
     bytes: &[u8],
+    side: u32,
     read_image: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync,
 ) -> Option<image::RgbaImage> {
     let tree = parse(bytes, None, read_image).ok()?;
-    let size = tree.size().to_int_size();
-    let (width, height) = (size.width(), size.height());
-    if u64::from(width) * u64::from(height) > 64 * 1024 * 1024 {
-        return None;
-    }
-    let mut canvas = render_usvg(&tree, zeno::Transform::IDENTITY, width, height);
+    let size = tree.size();
+    let scale = (side as f32 / size.width().max(size.height())).min(1.0);
+    let (width, height) = (
+        (size.width() * scale).ceil() as u32,
+        (size.height() * scale).ceil() as u32,
+    );
+    let mut canvas = render_usvg(&tree, zeno::Transform::scale(scale, scale), width, height);
     for pixel in canvas.pixels.as_chunks_mut::<4>().0 {
         let alpha = pixel[3] as u32;
         if alpha > 0 && alpha < 255 {
@@ -331,12 +334,15 @@ fn draw_image(image: &usvg::Image, transform: zeno::Transform, canvas: &mut Canv
         | usvg::ImageKind::PNG(data)
         | usvg::ImageKind::GIF(data)
         | usvg::ImageKind::WEBP(data) => {
-            let Ok(decoded) = image::load_from_memory(data).map(|img| img.to_rgba8()) else {
+            let target = image.size();
+            let width = target.width() * transform.xx.hypot(transform.xy);
+            let height = target.height() * transform.yx.hypot(transform.yy);
+            let side = width.max(height).ceil() as u32;
+            let Some(decoded) = pictures::decode(data, side) else {
                 return;
             };
             let decoded = premultiplied(decoded);
             let (width, height) = (decoded.width as f32, decoded.height as f32);
-            let target = image.size();
             let placed = zeno::Transform::scale(target.width() / width, target.height() / height)
                 .then(&transform);
             let Some(bounds) = tiny_skia_path::Rect::from_xywh(0.0, 0.0, width, height) else {

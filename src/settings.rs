@@ -107,6 +107,7 @@ impl Bracket {
 pub struct Settings {
     pub page_width: f32,
     pub page_height: f32,
+    pub screen_scale: f32,
     pub vertical_writing: bool,
     pub font_size: f32,
     pub horizontal_padding: f32,
@@ -149,6 +150,7 @@ impl Default for Settings {
         Settings {
             page_width: 800.0,
             page_height: 640.0,
+            screen_scale: 3.0,
             vertical_writing: true,
             font_size: 22.0,
             horizontal_padding: 0.0,
@@ -213,6 +215,10 @@ impl Settings {
             self.page_width - left - right,
             self.page_height - top - bottom,
         )
+    }
+
+    pub(crate) fn picture_side(&self) -> u32 {
+        (self.page_width.max(self.page_height) * self.screen_scale).ceil() as u32
     }
 
     fn padding(&self) -> (f32, f32) {

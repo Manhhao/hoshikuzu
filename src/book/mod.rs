@@ -26,6 +26,7 @@ use crate::css::cascade::Rules;
 use crate::css::dom::Dom;
 use crate::font::Fonts;
 use crate::layout;
+use crate::pictures;
 use crate::settings::{self, Settings};
 use crate::stats::{Stage, Stats, Unsupported};
 use crate::style::{Style, StyleCache};
@@ -401,6 +402,7 @@ pub struct Book {
     pub store: Store,
     sheets: Sheets,
     split_paragraphs: Option<(usize, bool)>,
+    picture_side: u32,
     last_text: (usize, String),
     pub spine: Vec<String>,
     pub toc: Vec<(String, usize, Option<String>)>,
@@ -484,6 +486,7 @@ impl Book {
             store,
             sheets,
             split_paragraphs,
+            picture_side: settings.picture_side(),
             last_text: (usize::MAX, String::new()),
             spine,
             toc,
@@ -534,6 +537,7 @@ impl Book {
             .retain(|_, sheets| sheets.iter().all(|sheet| !sheet.has_size_limit));
         sheets.rules.clear();
         sheets.device = settings.device();
+        self.picture_side = settings.picture_side();
         self.split_paragraphs = settings
             .is_paragraph_mode()
             .then_some((settings.sentences_per_paragraph, settings.split_dialogue));
@@ -562,7 +566,7 @@ impl Book {
 
     fn decoded_svg(&mut self, image: &TreeImage, bytes: &[u8]) -> Option<image::RgbaImage> {
         let store = Mutex::new(&mut self.store);
-        crate::svg::decode(bytes, |href| {
+        crate::svg::decode(bytes, self.picture_side, |href| {
             store
                 .lock()
                 .unwrap()
@@ -578,16 +582,18 @@ impl Book {
     ) -> Option<image::DynamicImage> {
         let image = tree.image(image)?;
         let bytes = self.image_data(image)?;
-        if grey && let Some(pixels) = decode_grey_jpeg(&bytes) {
+        if grey
+            && read_image_size(bytes.as_slice())
+                .is_some_and(|size| pictures::shrink_factor(size, self.picture_side) == 1)
+            && let Some(pixels) = decode_grey_jpeg(&bytes)
+        {
             return Some(image::DynamicImage::ImageLuma8(pixels));
         }
 
         let pixels = if crate::svg::svg_prefix(&bytes) {
             self.decoded_svg(image, &bytes)?
-        } else if bytes.get(4..8) == Some(b"ftyp") {
-            crate::platform::decode_image(&bytes)?
         } else {
-            image::load_from_memory(&bytes).ok()?.to_rgba8()
+            pictures::decode(&bytes, self.picture_side)?
         };
         Some(image::DynamicImage::ImageRgba8(pixels))
     }
