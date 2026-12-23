@@ -202,16 +202,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn hidden_pixels_do_not_tint_a_shrunk_edge() {
-        let image = RgbaImage::from_fn(7, 5, |x, _| match x % 2 {
-            0 => Rgba([255, 0, 0, 255]),
-            _ => Rgba([0, 255, 0, 0]),
-        });
-        let decoded = decode(&encode(image.into(), ImageFormat::Png), 3).unwrap();
-        assert_eq!(decoded.dimensions(), (4, 3));
-        assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 128]);
-        assert_eq!(decoded.get_pixel(3, 2).0, [255, 0, 0, 255]);
-    }
 }

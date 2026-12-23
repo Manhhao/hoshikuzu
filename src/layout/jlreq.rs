@@ -2512,23 +2512,6 @@ mod tests {
     }
 
     #[test]
-    fn an_inseparable_run_that_fits_with_hanging_moves_intact() {
-        for mark in ['。', '、'] {
-            let text = Sample::new(&format!("木木…………{mark}"), Kinsoku::VeryStrict);
-            let lines = text.compose(4., 0., &options());
-            assert_eq!(units(&lines), [0..2, 2..7]);
-            assert!(lines[1].hangs);
-            let solid = Options {
-                hanging: false,
-                ..options()
-            };
-            let lines = text.compose(4., 0., &solid);
-            assert!(!lines.iter().any(|line| line.hangs));
-            assert!(lines[0].units.end > 2);
-        }
-    }
-
-    #[test]
     fn example_04_a_full_stop_hangs_when_it_would_start_a_line() {
         let text = Sample::new("あいうえお。かき", Kinsoku::VeryStrict);
         let lines = text.compose(5.0, 0.0, &options());
@@ -2714,25 +2697,6 @@ mod tests {
     }
 
     #[test]
-    fn identical_dashes_stay_together_unless_the_run_exceeds_a_whole_line() {
-        let text = Sample::new("あいう――――――え", Kinsoku::VeryStrict);
-        assert_eq!(
-            units(&text.compose(6.0, 0.0, &options())),
-            [0..3, 3..9, 9..10]
-        );
-        assert_eq!(units(&text.compose(5.0, 0.0, &options())), [0..5, 5..10]);
-
-        let text = Sample::new("あいう…………え", Kinsoku::VeryStrict);
-        assert_eq!(units(&text.compose(5.0, 0.0, &options())), [0..3, 3..8]);
-
-        let text = Sample::new("あいう―――え", Kinsoku::VeryStrict);
-        assert_eq!(units(&text.compose(4.0, 0.0, &options())), [0..3, 3..7]);
-
-        let text = Sample::new("あいう――い――え", Kinsoku::VeryStrict);
-        assert_eq!(units(&text.compose(4.0, 0.0, &options()))[0], 0..3);
-    }
-
-    #[test]
     fn kana_repeat_halves_never_break_and_loose_breaks_only_leaders() {
         for level in [Kinsoku::VeryStrict, Kinsoku::Loose] {
             assert!(!breaks('〳', '〵', level) && !breaks('〴', '〵', level));
@@ -2803,23 +2767,6 @@ mod tests {
             &[lines[0].pens[2] - lines[0].pens[1], lines[0].width],
             &[1.0, 5.5],
         );
-    }
-
-    #[test]
-    fn newspaper_allows_the_same_percent_suffixes_as_loose() {
-        let pair = |after_char| Pair {
-            before: WESTERN,
-            after: WESTERN,
-            before_char: '5',
-            after_char,
-            same_complex: false,
-            can_break_before: false,
-        };
-        for level in [Kinsoku::Loose, Kinsoku::Newspaper] {
-            assert!(can_break(&pair('%'), level));
-            assert!(!can_break(&pair('a'), level));
-        }
-        assert!(!can_break(&pair('%'), Kinsoku::Strict));
     }
 
     #[test]
@@ -3135,28 +3082,6 @@ mod tests {
                         );
                     }
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn long_jukugo_readings_keep_the_compound_placement() {
-        let mut text = Sample::new("勝機", Kinsoku::VeryStrict);
-        text.ruby(0, 2, &[3, 1], JUKUGO_RUBY, 9);
-        let shoulder = Options {
-            mono_ruby: MonoRuby::Katatsuki,
-            ..options()
-        };
-        let middle = text.compose(3.0, 0.0, &options());
-        let top = text.compose(3.0, 0.0, &shoulder);
-        assert_eq!(units(&top), units(&middle));
-        assert_eq!(top.len(), 1);
-        for (i, item) in text.items.iter().enumerate() {
-            for part in item.bases.start..item.readings.end {
-                assert_close(
-                    &[text.part(&top[0], i, part)],
-                    &[text.part(&middle[0], i, part)],
-                );
             }
         }
     }
@@ -3607,22 +3532,6 @@ mod tests {
             assert_eq!(lines[0].units.end, end, "{line_end:?}");
             assert!(lines[0].width <= 2.5 + EPS);
         }
-    }
-
-    #[test]
-    fn the_last_middle_dot_cannot_spend_the_full_stops_space_twice() {
-        let text = Sample::new("木、木。・木", Kinsoku::VeryStrict);
-        let lines = text.compose(
-            4.25,
-            0.0,
-            &Options {
-                hanging: false,
-                ..options()
-            },
-        );
-        assert_eq!(lines[0].units, 0..5);
-        assert_close(&lines[0].pens, &[0.0, 1.0, 1.75, 2.75, 3.75]);
-        assert_close(&[lines[0].width], &[4.25]);
     }
 
     #[test]

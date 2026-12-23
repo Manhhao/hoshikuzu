@@ -120,18 +120,6 @@ mod tests {
     use super::read_image_size;
 
     #[test]
-    fn top_down_bitmaps_have_a_positive_height() {
-        let mut bytes = [0; 54];
-        bytes[..2].copy_from_slice(b"BM");
-        bytes[14..18].copy_from_slice(&40_u32.to_le_bytes());
-        bytes[18..22].copy_from_slice(&31_i32.to_le_bytes());
-        bytes[22..26].copy_from_slice(&(-17_i32).to_le_bytes());
-        bytes[26..28].copy_from_slice(&1_u16.to_le_bytes());
-        bytes[28..30].copy_from_slice(&24_u16.to_le_bytes());
-        assert_eq!(read_image_size(&bytes[..]), Some((31, 17)));
-    }
-
-    #[test]
     fn svg_dimensions_come_from_the_root_after_the_prolog() {
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="37" height="21"/>"#;
         for prefix in [

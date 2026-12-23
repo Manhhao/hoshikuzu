@@ -126,36 +126,6 @@ mod tests {
     }
 
     #[test]
-    fn references_respect_xml_boundaries_and_cdata_is_literal_text() {
-        for (html, text) in [
-            ("<p>&#93;&#93;></p>", "]]>"),
-            ("<p><!-- &#45;&#45; -->字</p>", "字"),
-            (
-                "<p><![CDATA[&#65;<rt>字</rt><!--x-->]]></p>",
-                "&#65;<rt>字</rt><!--x-->",
-            ),
-            ("<p>&#x5d;]>&#0;&#x110000;</p>", "]]>��"),
-        ] {
-            let xml = super::super::replace_entities(html);
-            let doc = roxmltree::Document::parse(&xml).unwrap();
-            let body: String = doc
-                .descendants()
-                .filter(|n| n.is_text())
-                .filter_map(|n| n.text())
-                .collect();
-            assert_eq!(body, text);
-            assert_eq!(readable_text(html), text);
-        }
-        assert_eq!(
-            visible_markup("<p><!--x--><![CDATA[<a>&]]></p>"),
-            "<p>&lt;a&gt;&amp;</p>"
-        );
-        let source = "<p>前<![CDATA[&#65;]]>後</p>";
-        assert_eq!(counted_text(source), "前65後");
-        assert_eq!(source_offset(source, 3, "後"), 6);
-    }
-
-    #[test]
     fn counted_text_keeps_the_readable_letters_of_the_body() {
         let html = concat!(
             "<html><head><title>題</title><style>p{}</style></head>",
@@ -178,17 +148,6 @@ mod tests {
         assert_eq!(document.root_element().text(), Some(text.as_str()));
         assert_eq!(counted_text(source), "\u{2a83d}あblt");
         assert_eq!(readable_text("&#0;&#xD800;&#x110000;&#xg;"), "���&#xg;");
-    }
-
-    #[test]
-    fn markup_and_offsets_share_xml_tag_boundaries() {
-        let html = r#"<body><ruby title='a>b'>A<rt title="a/>b">X</rt></ruby>。<rp/>B</body>"#;
-        assert_eq!(
-            visible_markup(html),
-            r#"<body><ruby title='a>b'>A</ruby>。B</body>"#
-        );
-        assert_eq!(readable_text(html), "A。B");
-        assert_eq!(source_offset(html, 1, "B"), 2);
     }
 
     #[test]

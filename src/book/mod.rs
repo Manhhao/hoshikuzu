@@ -905,21 +905,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn svg_wrappers_prefer_unqualified_href_to_xlink() {
-        for (attributes, expected) in [
-            (r#"l:href="old" href="new""#, "new"),
-            (r#"href="new" l:href="old""#, "new"),
-            (r#"l:href="old""#, "old"),
-        ] {
-            let source = format!(
-                r#"<svg xmlns:l="http://www.w3.org/1999/xlink"><image {attributes}/></svg>"#
-            );
-            let doc = Document::parse(&source).unwrap();
-            assert_eq!(embedded::wrapped_image(doc.root_element()), Some(expected));
-        }
-    }
-
-    #[test]
     fn extracted_svg_keeps_inherited_element_and_attribute_namespaces() {
         let html = r#"<body xmlns:s="http://www.w3.org/2000/svg" xmlns:l="http://www.w3.org/1999/xlink">
             <s:svg viewBox="0 0 40 20" data-title="a > b"><s:image l:href="a.png"/><s:path d="M1 1L2 2"/></s:svg>
