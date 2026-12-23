@@ -1827,7 +1827,11 @@ impl<'a> ParagraphComposer<'a> {
             };
 
             // C.2 note 5
-            if last + 1 == next_break || self.glue[last + 1].breakable {
+            let splits_run = self.options.kinsoku != Kinsoku::VeryStrict
+                && last + 1 < next_break
+                && self.glue[last + 1].after_pair;
+
+            if last + 1 == next_break || self.glue[last + 1].breakable || splits_run {
                 if natural <= available + EPS {
                     best = Some((last, natural));
                 } else if !has_overflowed {
@@ -2509,24 +2513,18 @@ mod tests {
 
     #[test]
     fn an_inseparable_run_that_fits_with_hanging_moves_intact() {
-        for kinsoku in [Kinsoku::Strict, Kinsoku::VeryStrict] {
-            let options = Options {
-                kinsoku,
+        for mark in ['。', '、'] {
+            let text = Sample::new(&format!("木木…………{mark}"), Kinsoku::VeryStrict);
+            let lines = text.compose(4., 0., &options());
+            assert_eq!(units(&lines), [0..2, 2..7]);
+            assert!(lines[1].hangs);
+            let solid = Options {
+                hanging: false,
                 ..options()
             };
-            for mark in ['。', '、'] {
-                let text = Sample::new(&format!("木木…………{mark}"), kinsoku);
-                let lines = text.compose(4., 0., &options);
-                assert_eq!(units(&lines), [0..2, 2..7]);
-                assert!(lines[1].hangs);
-                let solid = Options {
-                    hanging: false,
-                    ..options
-                };
-                let lines = text.compose(4., 0., &solid);
-                assert!(!lines.iter().any(|line| line.hangs));
-                assert!(lines[0].units.end > 2);
-            }
+            let lines = text.compose(4., 0., &solid);
+            assert!(!lines.iter().any(|line| line.hangs));
+            assert!(lines[0].units.end > 2);
         }
     }
 
@@ -2696,6 +2694,23 @@ mod tests {
         assert!(!breaks('…', '…', Kinsoku::VeryStrict));
         assert!(!breaks('―', '―', Kinsoku::VeryStrict));
         assert!(breaks('…', '―', Kinsoku::VeryStrict));
+    }
+
+    #[test]
+    fn only_the_very_strict_level_keeps_a_run_of_pairs_whole() {
+        for (kinsoku, first_end) in [
+            (Kinsoku::Loose, 5),
+            (Kinsoku::Strict, 5),
+            (Kinsoku::VeryStrict, 3),
+        ] {
+            let options = Options {
+                kinsoku,
+                ..options()
+            };
+            let text = Sample::new("あいう――――――え", kinsoku);
+            let lines = text.compose(6.0, 0.0, &options);
+            assert_eq!(lines[0].units, 0..first_end, "{kinsoku:?}");
+        }
     }
 
     #[test]
