@@ -271,7 +271,6 @@ pub struct Fonts {
     recent_stacks: [Option<RecentStack>; 4],
     recent_stack_cursor: usize,
     loaded_faces: FxHashMap<(String, u16, Option<String>), Option<FaceId>>,
-    aliases: FxHashMap<Box<str>, Vec<Box<str>>>,
     collection: Collection,
     sources: SourceCache,
     blobs: FxHashMap<u64, FontBytes>,
@@ -352,26 +351,6 @@ impl Fonts {
     }
 
     #[cfg(feature = "books")]
-    pub(crate) fn document_family(
-        &mut self,
-        family: Box<str>,
-        requested: u16,
-        weight: u16,
-    ) -> Option<Box<str>> {
-        if requested == weight {
-            return Some(family);
-        }
-        let face = self.load_face(&family, weight, None)?;
-        if self.faces[face as usize].weight.is_none() {
-            return Some(family);
-        }
-        let name = format!("-embedded-face-{face}");
-        self.loaded_faces
-            .insert((name.clone(), requested, None), Some(face));
-        Some(name.into())
-    }
-
-    #[cfg(feature = "books")]
     pub(crate) fn register_resource(&mut self, file: Blob<u8>) -> Option<Box<str>> {
         let family = format!("-embedded-{}", file.id());
         if self.collection.family_id(&family).is_none() {
@@ -432,7 +411,6 @@ impl Fonts {
             recent_stacks: [None, None, None, None],
             recent_stack_cursor: 0,
             loaded_faces: FxHashMap::default(),
-            aliases: FxHashMap::default(),
             collection,
             sources: SOURCES.clone(),
             blobs: FxHashMap::default(),
@@ -487,13 +465,6 @@ impl Fonts {
             let face = self.load_face(&family, weight, None)?;
             self.suits(face, ch, is_emoji).then_some(face)
         })
-    }
-
-    pub fn add_alias(&mut self, family: &str, locals: &[Box<str>]) {
-        if !self.aliases.contains_key(family) {
-            self.aliases.insert(family.into(), locals.to_vec());
-            self.invalidate_stacks();
-        }
     }
 
     fn load_face(
@@ -715,10 +686,7 @@ impl Fonts {
                     names.extend([SYSTEM_UI.to_string(), self.gothic.to_string()])
                 }
                 "monospace" => names.push(MONOSPACE.to_string()),
-                other => match self.aliases.get(other) {
-                    Some(locals) => names.extend(locals.iter().map(|local| local.to_lowercase())),
-                    None => names.push(other.to_string()),
-                },
+                other => names.push(other.to_string()),
             }
         }
         let mut faces = Vec::new();

@@ -9,11 +9,7 @@ use crate::font::{self, Fonts};
 use crate::style::Style;
 use crate::tree;
 
-#[derive(Default)]
-pub(super) struct Resources {
-    files: FxHashMap<String, Option<Blob<u8>>>,
-    bytes: usize,
-}
+pub(super) type FontFiles = FxHashMap<String, Option<Blob<u8>>>;
 
 impl Store {
     fn font(&mut self, base: &str, href: &str) -> Option<Blob<u8>> {
@@ -32,30 +28,19 @@ impl Store {
         } else {
             tree::resolve(base, href)
         };
-        if let Some(file) = self.fonts.files.get(&path) {
+        if let Some(file) = self.fonts.get(&path) {
             return file.clone();
         }
-        let room = 96 * 1024 * 1024 - self.fonts.bytes;
-        let file = (|| {
-            if room == 0 {
-                return None;
-            }
-            let bytes = if data {
-                data_url::DataUrl::process(href)
-                    .ok()?
-                    .decode_to_vec()
-                    .ok()?
-                    .0
-            } else {
-                self.read(&path)?
-            };
-            let blob = font::font_data(bytes)?;
-            (blob.len() <= room).then_some(blob)
-        })();
-        if let Some(blob) = &file {
-            self.fonts.bytes += blob.len();
-        }
-        self.fonts.files.insert(path, file.clone());
+        let bytes = if data {
+            data_url::DataUrl::process(href)
+                .ok()
+                .and_then(|url| url.decode_to_vec().ok())
+                .map(|(bytes, _)| bytes)
+        } else {
+            self.read(&path)
+        };
+        let file = bytes.and_then(font::font_data);
+        self.fonts.insert(path, file.clone());
         file
     }
 }
@@ -98,30 +83,17 @@ impl<'a> DocumentFonts<'a> {
             let Some(faces) = self.families.get(&*style.family[index]) else {
                 continue;
             };
-            let mut choices: Vec<_> = faces
-                .iter()
-                .rev()
-                .map(|(base, face)| {
-                    let weight = face.weight.map(|(min, max)| style.weight.clamp(min, max));
-                    (*base, *face, weight)
-                })
-                .collect();
-            choices.sort_by_key(|(_, face, weight)| {
+            let mut choices: Vec<_> = faces.iter().rev().collect();
+            choices.sort_by_key(|(_, face)| {
                 (
                     face.italic != style.italic,
-                    weight_order(style.weight, weight.unwrap_or(400)),
+                    weight_order(style.weight, face.weight.unwrap_or(400)),
                 )
             });
-            let family = choices.into_iter().find_map(|(base, face, weight)| {
-                let weight = weight.unwrap_or(style.weight);
-                face.sources.iter().find_map(|source| {
-                    let family = match source {
-                        FontSource::Local(name) => fonts.local_family(name, weight)?,
-                        FontSource::Url(href) => {
-                            fonts.register_resource(store.font(base, href)?)?
-                        }
-                    };
-                    fonts.document_family(family, style.weight, weight)
+            let family = choices.into_iter().find_map(|(base, face)| {
+                face.sources.iter().find_map(|source| match source {
+                    FontSource::Local(name) => fonts.local_family(name, style.weight),
+                    FontSource::Url(href) => fonts.register_resource(store.font(base, href)?),
                 })
             });
             if let Some(name) = family {

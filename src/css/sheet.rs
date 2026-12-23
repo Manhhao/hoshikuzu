@@ -860,7 +860,7 @@ pub enum FontSource {
 pub struct FontFace {
     pub family: Box<str>,
     pub sources: Vec<FontSource>,
-    pub weight: Option<(u16, u16)>,
+    pub weight: Option<u16>,
     pub italic: bool,
 }
 
@@ -872,19 +872,6 @@ fn absolute_weight(input: &mut Parser) -> Result<u16, ParseError<()>> {
         return Err(ParseError::custom(()));
     }
     Ok(weight.round() as u16)
-}
-
-fn face_weight(input: &mut Parser) -> Result<Option<(u16, u16)>, ParseError<()>> {
-    if input.try_parse(|p| p.expect_ident_matching("auto")).is_ok() {
-        return Ok(None);
-    }
-    let first = absolute_weight(input)?;
-    let last = if input.is_exhausted() {
-        first
-    } else {
-        absolute_weight(input)?
-    };
-    Ok(Some((first.min(last), first.max(last))))
 }
 
 fn face_family(input: &mut Parser) -> Result<Box<str>, ParseError<()>> {
@@ -927,7 +914,7 @@ fn font_face(input: &mut Parser) -> Option<FontFace> {
             match_ignore_ascii_case! { &key,
                 "font-family" => face.family = value.parse_entirely(face_family)?,
                 "src" => face.sources = value.parse_comma_separated_ignoring_errors(font_source),
-                "font-weight" => face.weight = value.parse_entirely(face_weight)?,
+                "font-weight" => face.weight = Some(value.parse_entirely(absolute_weight)?),
                 "font-style" => face.italic = !value.expect_ident()?.eq_ignore_ascii_case("normal"),
                 _ => {}
             }

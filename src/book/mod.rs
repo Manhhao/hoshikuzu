@@ -189,7 +189,7 @@ enum Source {
 pub struct Store {
     source: Source,
     image_sizes: FxHashMap<String, Option<(u32, u32)>>,
-    fonts: fonts::Resources,
+    fonts: fonts::FontFiles,
 }
 
 impl Store {
