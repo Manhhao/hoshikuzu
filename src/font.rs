@@ -12,7 +12,7 @@ use tiny_skia_path::PathBuilder;
 
 use crate::platform::{
     self, ADJUSTED_ASCENT_FAMILIES, GOTHIC, MINCHO, MONOSPACE, PRIMARY_NAME_ID, SYSTEM_UI,
-    cascade_families, postscript_family, system_font,
+    cascade_families, postscript_family, system_fallback, system_font,
 };
 
 pub type FaceId = u8;
@@ -270,7 +270,6 @@ pub struct Fonts {
     stack_ids: FxHashMap<u16, FxHashMap<Vec<Box<str>>, u16>>,
     recent_stacks: [Option<RecentStack>; 4],
     recent_stack_cursor: usize,
-    system_files: FxHashMap<(String, u32, u16), Option<FaceId>>,
     loaded_faces: FxHashMap<(String, u16, Option<String>), Option<FaceId>>,
     aliases: FxHashMap<Box<str>, Vec<Box<str>>>,
     collection: Collection,
@@ -432,7 +431,6 @@ impl Fonts {
             stack_ids: FxHashMap::default(),
             recent_stacks: [None, None, None, None],
             recent_stack_cursor: 0,
-            system_files: FxHashMap::default(),
             loaded_faces: FxHashMap::default(),
             aliases: FxHashMap::default(),
             collection,
@@ -448,17 +446,6 @@ impl Fonts {
             #[cfg(any(feature = "books", feature = "popup"))]
             svg: Default::default(),
         }
-    }
-
-    fn system_file_face(&mut self, path: String, index: u32, weight: u16) -> Option<FaceId> {
-        let key = (path, index, weight);
-        if let Some(face) = self.system_files.get(&key) {
-            return *face;
-        }
-        let file = self.map_font(&key.0)?;
-        let face = self.add_face(file, index, "", weight, None);
-        self.system_files.insert(key, face);
-        face
     }
 
     pub fn added_files(&self) -> &[(String, Option<String>)] {
@@ -749,10 +736,9 @@ impl Fonts {
 
         if faces.is_empty()
             && self.has_system_fonts
-            && let Some(platform::Fallback::File(path, index)) =
-                platform::fallback(self.mincho, weight, "A", None)
+            && let Some((family, postscript_name)) = system_fallback(self.mincho, weight, "A", None)
         {
-            faces.extend(self.system_file_face(path, index, weight));
+            faces.extend(self.load_face(&family.to_lowercase(), weight, postscript_name));
         }
         if faces.is_empty() && !self.faces.is_empty() {
             faces.push(0);
@@ -889,15 +875,10 @@ impl Fonts {
                 };
                 let found = self
                     .has_system_fonts
-                    .then(|| platform::fallback(&primary_name, weight, text, locale))
+                    .then(|| system_fallback(&primary_name, weight, text, locale))
                     .flatten()
-                    .and_then(|fallback| match fallback {
-                        platform::Fallback::Family(family, name) => {
-                            self.load_face(&family.to_lowercase(), weight, name)
-                        }
-                        platform::Fallback::File(path, index) => {
-                            self.system_file_face(path, index, weight)
-                        }
+                    .and_then(|(family, postscript_name)| {
+                        self.load_face(&family.to_lowercase(), weight, postscript_name)
                     });
                 let found = found
                     .filter(|&face| self.suits(face, ch, is_emoji))
