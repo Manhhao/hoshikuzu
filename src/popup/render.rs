@@ -914,7 +914,6 @@ impl<'a> Painter<'a> {
                     return Some(pixels.clone());
                 }
                 let pixels = Arc::new(decode_image(
-                    path,
                     &files.read(dictionary, path)?,
                     width,
                     height,
@@ -1695,13 +1694,7 @@ pub fn fit_svg(bytes: &[u8], max_size: u32, fonts: &Fonts) -> Option<Canvas> {
     ))
 }
 
-pub fn decode_image(
-    _path: &str,
-    bytes: &[u8],
-    width: u32,
-    height: u32,
-    fonts: &Fonts,
-) -> Option<Canvas> {
+pub fn decode_image(bytes: &[u8], width: u32, height: u32, fonts: &Fonts) -> Option<Canvas> {
     if svg::svg_prefix(bytes) {
         if width == 0 || height == 0 {
             return None;

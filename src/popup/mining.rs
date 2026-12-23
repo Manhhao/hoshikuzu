@@ -108,10 +108,11 @@ fn inline_style(text: &str) -> String {
         .join(" ")
 }
 
-fn glossary_labels<'a>(glossaries: impl Iterator<Item = &'a GlossaryEntry>) -> Vec<String> {
+fn glossary_labels(glossaries: &[GlossaryEntry]) -> Vec<String> {
     let mut previous: Option<(&str, Vec<&str>)> = None;
 
     glossaries
+        .iter()
         .map(|glossary| {
             let dictionary = glossary.dictionary.as_str();
             let mut parts_of_speech: Vec<&str> = parse_tags(&glossary.definition_tags)
@@ -204,7 +205,7 @@ pub(super) struct CardMedia {
 
 impl CardMedia {
     pub(super) fn filename(&mut self, dictionary: &str, path: &str) -> Option<String> {
-        if !self.enabled || path.trim().is_empty() {
+        if !self.enabled {
             return None;
         }
         if let Some(file) = self
@@ -217,7 +218,7 @@ impl CardMedia {
         let filename = format!(
             "hoshi_dict_{}.{}",
             self.files.len(),
-            path.rsplit('.').next()?
+            path.rsplit('.').next().unwrap()
         );
         self.files.push(DictionaryMedia {
             dictionary: dictionary.to_owned(),
@@ -264,31 +265,29 @@ impl<'a> Mining<'a> {
             enabled: self.collects_media,
             files: Vec::new(),
         };
-        let definitions: Vec<_> = glossaries
+        let definitions: Vec<(&str, String)> = glossaries
             .iter()
-            .filter_map(|glossary| {
-                let content: Value = serde_json::from_str(&glossary.content).ok()?;
-                let html = self.glossary(&glossary.dictionary, content.as_array()?, &mut media);
-                (!html.is_empty()).then_some((glossary, html))
+            .map(|glossary| {
+                let dictionary = glossary.dictionary.as_str();
+                let content = serde_json::from_str(&glossary.content).unwrap();
+                (dictionary, self.glossary(dictionary, &content, &mut media))
             })
             .collect();
-        let names = unique(definitions.iter().map(|(g, _)| g.dictionary.as_str()));
+        let names = unique(definitions.iter().map(|definition| definition.0));
         let styles: Vec<String> = names.iter().map(|name| self.scoped_css(name)).collect();
         let items: Vec<(&str, String)> = definitions
             .iter()
-            .zip(glossary_labels(definitions.iter().map(|(g, _)| *g)))
-            .map(|((glossary, content), label)| {
-                let dictionary = glossary.dictionary.as_str();
+            .zip(glossary_labels(glossaries))
+            .map(|((dictionary, content), label)| {
                 let mut html = format!(
-                    "<li data-dictionary=\"{}\">{label}{}</li>",
-                    escape_expression(dictionary),
-                    content
+                    "<li data-dictionary=\"{}\">{label}{content}</li>",
+                    escape_expression(dictionary)
                 );
-                let style = &styles[names.iter().position(|&name| name == dictionary).unwrap()];
+                let style = &styles[names.iter().position(|name| name == dictionary).unwrap()];
                 if !style.is_empty() {
                     html += &format!("<style>{style}</style>");
                 }
-                (dictionary, html)
+                (*dictionary, html)
             })
             .collect();
         let wrap = |only: Option<&str>| {
@@ -312,8 +311,10 @@ impl<'a> Mining<'a> {
         )
     }
 
-    fn glossary(&self, dictionary: &str, content: &[Value], media: &mut CardMedia) -> String {
+    fn glossary(&self, dictionary: &str, content: &Value, media: &mut CardMedia) -> String {
         let items: Vec<String> = content
+            .as_array()
+            .unwrap()
             .iter()
             .map(|entry| self.format_glossary(dictionary, entry, media))
             .filter(|item| !item.is_empty())
@@ -336,9 +337,6 @@ impl<'a> Mining<'a> {
 
     fn format_glossary(&self, dictionary: &str, entry: &Value, media: &mut CardMedia) -> String {
         let escape_text = |text: &str| {
-            if text.trim().is_empty() {
-                return String::new();
-            }
             text.replace('<', "&lt;")
                 .replace('>', "&gt;")
                 .replace('\n', "<br>")
@@ -384,26 +382,16 @@ impl<'a> Mining<'a> {
     }
 
     fn normalize_html(&self, mut dom: Dom, container: usize) -> String {
-        let mut usable = false;
         let mut elements = Vec::new();
         let mut stack = vec![container];
         while let Some(id) = stack.pop() {
-            match &dom.nodes[id].kind {
-                Kind::Text(text) => usable |= !text.trim().is_empty(),
-                Kind::Element(element) if id != container => {
-                    usable |= &*element.name == "img" && element.attribute("src").is_some();
-                    elements.push(id);
-                }
-                _ => {}
+            if id != container && dom.nodes[id].is_element() {
+                elements.push(id);
             }
 
             stack.extend(std::iter::successors(dom.nodes[id].last_child, |&child| {
                 dom.nodes[child].previous_sibling
             }));
-        }
-
-        if !usable {
-            return String::new();
         }
 
         let mut caches = SelectorCaches::default();

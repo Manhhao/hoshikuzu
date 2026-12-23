@@ -677,73 +677,31 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_definition_does_not_mask_the_first_usable_dictionary() {
+    fn a_picture_used_twice_by_a_dictionary_is_one_file() {
         let mut term = entry();
         term.glossaries = vec![
-            glossary("A", "{"),
-            glossary("B", r#"["two"]"#),
-            glossary("B", &image("b.png")),
+            glossary("A", &image("a.png")),
+            glossary("A", &image("a.png")),
+            glossary("B", &image("a.png")),
         ];
-        term.glossaries[0].definition_tags = "wrong".into();
-        term.glossaries[1].definition_tags = "valid".into();
-        let context = FieldContext {
-            card: card_content(card(term), None),
-            dictionaries: [("A", "monolingual"), ("B", "bilingual")]
-                .into_iter()
-                .map(|(title, category)| TermDictionary {
-                    title: title.into(),
-                    category: category.into(),
-                })
-                .collect(),
-            ..Default::default()
-        };
-        for field in ["{glossary-first}", "{monolingual-definition-fallback}"] {
-            let value = context.fill(field);
-            assert!(value.contains("two"));
-            assert!(!value.contains("wrong"));
-        }
-        assert!(context.card.glossary.contains("valid"));
-        assert!(context.card.glossary.contains("hoshi_dict_0.png"));
-        assert!(!context.card.glossary.contains("dictionary=\"A\""));
+        let card = card_content(card(term), None);
+        let files: Vec<_> = card.media.iter().map(|file| &*file.filename).collect();
+        assert_eq!(files, ["hoshi_dict_0.png", "hoshi_dict_1.png"]);
+        assert!(card.single_glossaries["A"].contains("hoshi_dict_0.png"));
+        assert!(card.single_glossaries["B"].contains("hoshi_dict_1.png"));
     }
 
     #[test]
-    fn unusable_glosses_do_not_claim_fields_labels_or_media() {
-        for invalid in [
-            r#"[{"type":"image","path":" "}]"#,
-            r#"[{"type":"structured-content","content":{"tag":"unsupported","path":"lost.png"}}]"#,
-            "[null]",
-            r#"["   "]"#,
-            r#"[{"type":"text","text":""}]"#,
-            r#"[{"type":"broken","path":"orphan.png"}]"#,
-            r#"[{"type":"structured-content","content":{"tag":"span","content":[]}}]"#,
-        ] {
-            let mut term = entry();
-            term.glossaries = vec![
-                glossary("A", invalid),
-                glossary("B", r#"[null,{"type":"broken","path":"bad.png"},"valid"]"#),
-                glossary("B", &image("good.png")),
-            ];
-            let context = FieldContext {
-                card: card_content(card(term), None),
-                dictionaries: [("A", "monolingual"), ("B", "bilingual")]
-                    .into_iter()
-                    .map(|(title, category)| TermDictionary {
-                        title: title.into(),
-                        category: category.into(),
-                    })
-                    .collect(),
-                ..Default::default()
-            };
-            for field in ["{glossary-first}", "{monolingual-definition-fallback}"] {
-                let html = context.fill(field);
-                assert!(html.contains("valid"), "{invalid}");
-                assert!(!html.contains("<li></li>"));
-                assert!(html.contains("hoshi_dict_0.png"));
-            }
-            assert_eq!(context.card.media.len(), 1);
-            assert_eq!(context.card.media[0].path, "good.png");
-        }
+    fn an_item_without_text_or_picture_adds_no_bullet() {
+        let mut term = entry();
+        term.glossaries = vec![glossary(
+            "A",
+            r#"["one", {"type": "image", "path": "a.png"}]"#,
+        )];
+        let mut card = card(term);
+        card.collects_media = false;
+        let html = card_content(card, None).glossary;
+        assert!(html.contains("one") && !html.contains("<li></li>"));
     }
 
     #[test]
@@ -1006,18 +964,5 @@ mod tests {
         ];
         assert_eq!(frequency_harmonic_rank(&frequency_entries), "150");
         assert_eq!(frequency_harmonic_rank(&[]), "9999999");
-    }
-
-    #[test]
-    fn malformed_glossaries_leave_other_definitions_available() {
-        let entry = LookupResult {
-            glossaries: vec![
-                glossary("A", "{"),
-                glossary("B", "null"),
-                glossary("C", r#"["word"]"#),
-            ],
-            ..LookupResult::default()
-        };
-        assert!(card_content(card(entry), None).glossary.contains("word"));
     }
 }
