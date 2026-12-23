@@ -6,7 +6,23 @@ use usvg::fontdb;
 use crate::font::Fonts;
 use crate::paint::{Canvas, Extend, Gradient, GradientShape, ImagePaint, Mask, Paint};
 use crate::pictures;
-use crate::platform::FONT_DIRECTORIES;
+use crate::platform::{FONT_DIRECTORIES, GOTHIC, MINCHO};
+
+fn set_default_families(db: &mut fontdb::Database, sans: &str, serif: &str) {
+    let family = |name: &str| {
+        db.faces()
+            .flat_map(|face| &face.families)
+            .map(|family| family.0.clone())
+            .find(|family| family.to_lowercase() == name)
+    };
+    let (sans, serif) = (family(sans), family(serif));
+    if let Some(sans) = sans {
+        db.set_sans_serif_family(sans);
+    }
+    if let Some(serif) = serif {
+        db.set_serif_family(serif);
+    }
+}
 
 static SYSTEM_FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
     let mut db = fontdb::Database::new();
@@ -14,6 +30,7 @@ static SYSTEM_FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
     for directory in FONT_DIRECTORIES {
         db.load_fonts_dir(directory);
     }
+    set_default_families(&mut db, GOTHIC, MINCHO);
     Arc::new(db)
 });
 
@@ -62,19 +79,7 @@ impl SvgFonts {
                             }
                         }
                     }
-                    let family = |name: &str| {
-                        db.faces()
-                            .flat_map(|face| &face.families)
-                            .map(|family| family.0.clone())
-                            .find(|family| family.to_lowercase() == name)
-                    };
-                    let (sans, serif) = (family(sans), family(serif));
-                    if let Some(sans) = sans {
-                        db.set_sans_serif_family(sans);
-                    }
-                    if let Some(serif) = serif {
-                        db.set_serif_family(serif);
-                    }
+                    set_default_families(&mut db, sans, serif);
                     db
                 }),
                 options: usvg::Options {
@@ -138,15 +143,21 @@ pub(crate) fn parse(
         let data = Arc::new(read_image(href)?);
         (resolvers.image_href.resolve_data)("text/plain", data, options, resolvers)
     });
+    let default_options = usvg::Options::default();
     let options = match fonts {
-        Some(fonts) => {
+        Some(fonts)
+            if !fonts.has_system_fonts
+                || !fonts.svg.sources.is_empty()
+                || fonts.gothic() != GOTHIC
+                || fonts.mincho() != MINCHO =>
+        {
             let resolver = fonts.svg.resolver(fonts);
             resolvers.font = &resolver.font;
             &resolver.options
         }
-        None => {
+        _ => {
             resolvers.font = &*SYSTEM_RESOLVER;
-            &usvg::Options::default()
+            &default_options
         }
     };
     usvg::Tree::from_data(bytes, options, &resolvers)

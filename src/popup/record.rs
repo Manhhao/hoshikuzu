@@ -86,23 +86,6 @@ fn oval_path(rect: Rect) -> Vec<Segment> {
     ]
 }
 
-fn copy_glyph(glyph: &GlyphItem) -> GlyphItem {
-    GlyphItem {
-        face: glyph.face,
-        id: glyph.id,
-        size: glyph.size,
-        x: glyph.x,
-        y: glyph.y,
-        line_top: glyph.line_top,
-        x_scale: glyph.x_scale,
-        sideways: glyph.sideways,
-        vertical: glyph.vertical,
-        color: glyph.color,
-        text: glyph.text.clone(),
-        role: glyph.role,
-    }
-}
-
 struct Recorder<'a, F> {
     painter: Painter<'a>,
     fonts: &'a Fonts,
@@ -176,7 +159,7 @@ impl<F: FnMut(Primitive<'_>)> Recorder<'_, F> {
                 .has_color_bitmap(glyph.face, glyph.id, glyph.size * self.scale)
             {
                 self.record_as_picture(&[Command::Glyphs(DisplayList {
-                    glyphs: vec![copy_glyph(glyph)],
+                    glyphs: vec![glyph.clone()],
                     ..DisplayList::default()
                 })]);
             } else {

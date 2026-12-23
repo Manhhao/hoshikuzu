@@ -50,8 +50,21 @@ fn decode_small_jpeg(bytes: &[u8], side: u32) -> Option<RgbaImage> {
         .ok()?;
     let pixels = decoder.decode().ok()?;
     let size = (width.into(), height.into());
+    let remaining = shrink_factor(size, side);
+    if remaining == 1 {
+        let rgba = match channels {
+            1 => pixels.into_iter().flat_map(|g| [g, g, g, 255]).collect(),
+            _ => pixels
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|&[r, g, b]| [r, g, b, 255])
+                .collect(),
+        };
+        return RgbaImage::from_raw(size.0, size.1, rgba);
+    }
 
-    let mut shrinker = Shrinker::new(size, shrink_factor(size, side));
+    let mut shrinker = Shrinker::new(size, remaining);
     for row in pixels.chunks_exact(width as usize * channels) {
         shrinker.add_row(row, channels);
     }

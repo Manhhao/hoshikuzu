@@ -95,12 +95,7 @@ impl FuriganaMode {
 pub enum Bracket {
     Novel,
     Book,
-    Authored,
-}
-
-impl Bracket {
-    #[allow(non_upper_case_globals)]
-    pub const FullWidth: Self = Self::Authored;
+    FullWidth,
 }
 
 #[derive(Clone)]

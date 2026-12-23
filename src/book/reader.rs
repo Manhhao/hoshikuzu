@@ -1187,10 +1187,10 @@ impl Reader {
             return false;
         };
 
-        if spine != self.spine_index {
-            self.enter_spine_item(spine);
-        }
         if self.settings.continuous_mode {
+            if spine != self.spine_index {
+                self.enter_spine_item(spine);
+            }
             self.scroll_to(location.scroll.max(0.0));
         } else {
             self.go_to_page(spine, Some(location.page));

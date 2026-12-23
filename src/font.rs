@@ -257,7 +257,6 @@ impl Clone for FontRevision {
 #[derive(Clone)]
 pub struct Fonts {
     pub faces: Vec<Face>,
-    pub version: u32,
     revision: FontRevision,
     stacks: Vec<Vec<FaceId>>,
     stack_weights: Vec<u16>,
@@ -282,7 +281,6 @@ pub struct Fonts {
     gothic: &'static str,
     pub(crate) has_system_fonts: bool,
     registered: Vec<String>,
-    added_files: Vec<(String, Option<String>)>,
 }
 
 const MIN_DESCENT: f32 = 3.0;
@@ -323,7 +321,6 @@ impl Fonts {
         let Some(file) = self.map_font(path) else {
             return;
         };
-        self.added_files.push((path.to_string(), None));
         self.register_file(file);
     }
 
@@ -378,8 +375,6 @@ impl Fonts {
         }
         #[cfg(any(feature = "books", feature = "popup"))]
         self.svg.add(&file, Some(name));
-        self.added_files
-            .push((path.to_string(), Some(name.to_string())));
         self.collection.register_fonts(
             file,
             Some(FontInfoOverride {
@@ -397,7 +392,6 @@ impl Fonts {
     ) -> Fonts {
         Fonts {
             faces: Vec::new(),
-            version: 0,
             revision: FontRevision::new(),
             stacks: Vec::new(),
             stack_weights: Vec::new(),
@@ -420,14 +414,9 @@ impl Fonts {
             gothic,
             has_system_fonts: false,
             registered: Vec::new(),
-            added_files: Vec::new(),
             #[cfg(any(feature = "books", feature = "popup"))]
             svg: Default::default(),
         }
-    }
-
-    pub fn added_files(&self) -> &[(String, Option<String>)] {
-        &self.added_files
     }
 
     pub fn mincho(&self) -> &'static str {
@@ -455,7 +444,6 @@ impl Fonts {
         self.stack_ids.clear();
         self.recent_stacks = [None, None, None, None];
         self.fallbacks.clear();
-        self.version += 1;
         self.revision = FontRevision::new();
     }
 
