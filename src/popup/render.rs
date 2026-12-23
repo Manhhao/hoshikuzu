@@ -1677,23 +1677,6 @@ pub fn is_svg(path: &str) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
 }
 
-pub fn fit_svg(bytes: &[u8], max_size: u32, fonts: &Fonts) -> Option<Canvas> {
-    if max_size == 0 {
-        return None;
-    }
-    let tree = svg::parse(bytes, Some(fonts), |_| None).ok()?;
-    let size = tree.size();
-    let scale = max_size as f32 / size.width().max(size.height());
-    let width = (size.width() * scale).round().max(1.0) as u32;
-    let height = (size.height() * scale).round().max(1.0) as u32;
-    Some(render_usvg(
-        &tree,
-        zeno::Transform::scale(scale, scale),
-        width,
-        height,
-    ))
-}
-
 pub fn decode_image(bytes: &[u8], width: u32, height: u32, fonts: &Fonts) -> Option<Canvas> {
     if svg::svg_prefix(bytes) {
         if width == 0 || height == 0 {
