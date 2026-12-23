@@ -217,6 +217,7 @@ impl Settings {
         )
     }
 
+    #[cfg(feature = "books")]
     pub(crate) fn picture_side(&self) -> u32 {
         (self.page_width.max(self.page_height) * self.screen_scale).ceil() as u32
     }
