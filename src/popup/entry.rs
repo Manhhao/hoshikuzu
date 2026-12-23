@@ -190,7 +190,7 @@ impl PopupEntry {
                     .into(),
             )
         } else if let Some(image) = document.closest_with_class(element, "gloss-image-link")
-            && document.collapsed_image(image)
+            && document.is_collapsed_image(image)
         {
             PopupAction::Toggle(image)
         } else if let Some(link) = self.link(element) {

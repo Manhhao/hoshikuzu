@@ -1157,18 +1157,13 @@ impl Reader {
     }
 
     pub fn illustrations_in(&self, spine: usize) -> Vec<IllustrationLocation> {
-        if spine >= self.spine.len() {
-            return Vec::new();
-        }
-        let layout;
-        let item = match self.laid_spine_item_in(spine) {
-            Some(item) => item,
+        match self.laid_spine_item_in(spine) {
+            Some(item) => self.illustration_locations(item).collect(),
             None => {
-                layout = self.lay_out_with(spine, Vec::new());
-                &layout
+                let item = self.lay_out_with(spine, Vec::new());
+                self.illustration_locations(&item).collect()
             }
-        };
-        self.illustration_locations(item).collect()
+        }
     }
 
     fn illustration(&self, spine: usize, image: u32) -> Option<IllustrationLocation> {
@@ -1185,19 +1180,17 @@ impl Reader {
     }
 
     pub fn show_image(&mut self, spine: usize, image: u32) -> bool {
-        if spine >= self.spine.len() {
-            return false;
-        }
         if spine != self.spine_index {
             self.lay_out_neighbor(spine);
         }
         let Some(location) = self.illustration(spine, image) else {
             return false;
         };
+
+        if spine != self.spine_index {
+            self.enter_spine_item(spine);
+        }
         if self.settings.continuous_mode {
-            if spine != self.spine_index {
-                self.enter_spine_item(spine);
-            }
             self.scroll_to(location.scroll.max(0.0));
         } else {
             self.go_to_page(spine, Some(location.page));

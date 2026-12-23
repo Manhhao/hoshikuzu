@@ -532,23 +532,19 @@ impl PopupDocument {
         self.toggled.push(row);
     }
 
-    fn collapsed_image(&self, link: usize) -> bool {
-        self.attribute(link, "data-collapsed") == Some("true")
-            || (self.attribute(link, "data-collapsible") == Some("true")
-                && self.dom.nodes[0].first_child.is_some_and(|root| {
-                    self.attribute(root, "data-glossary-layout-mode") == Some("compact")
-                }))
+    fn is_collapsed_image(&self, element: usize) -> bool {
+        let html = self.dom.nodes[0].first_child.unwrap();
+        let is_compact = self.attribute(html, "data-glossary-layout-mode") == Some("compact");
+        self.attribute(element, "data-collapsed") == Some("true")
+            || (is_compact && self.attribute(element, "data-collapsible") == Some("true"))
     }
 
     pub fn toggle(&mut self, popup: &Popup, element: usize) {
-        if element >= self.dom.nodes.len() {
-            return;
-        }
         if self.tag(element) == "details" {
             self.toggle_details(popup, element);
         } else if self.has_class(element, "frequency-toggle") {
             self.toggle_frequencies(popup, element);
-        } else if self.has_class(element, "gloss-image-link") && self.collapsed_image(element) {
+        } else if self.is_collapsed_image(element) {
             let open = (!self.dom.has_attribute(element, "data-expanded")).then_some("true");
             self.set_attribute(popup, element, "data-expanded", open);
             self.toggled.push(element);
