@@ -5,7 +5,6 @@ edition = "2024"
 license = "GPL-3.0-only"
 
 [dependencies]
-base64 = { version = "0.22", optional = true }
 data-url = { version = "0.3", optional = true }
 encoding_rs = { version = "0.8", optional = true }
 cssparser = "0.38"
@@ -39,7 +38,7 @@ zune-core = { version = "0.5", optional = true }
 zune-jpeg = { version = "0.5", optional = true }
 
 [features]
-books = ["dep:usvg", "dep:base64", "dep:data-url", "dep:encoding_rs", "dep:quick-xml", "dep:rbook", "dep:roxmltree", "dep:zip", "dep:zune-core", "dep:zune-jpeg"]
+books = ["dep:usvg", "dep:data-url", "dep:encoding_rs", "dep:quick-xml", "dep:rbook", "dep:roxmltree", "dep:zip", "dep:zune-core", "dep:zune-jpeg"]
 c_api = []
 tools = []
 woff = ["dep:otf-fonts-woff"]

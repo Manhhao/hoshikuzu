@@ -10,9 +10,9 @@ pub mod search;
 
 use std::borrow::Cow;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Cursor};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use roxmltree::{Document, Node, ParsingOptions};
 use rustc_hash::FxHashMap;
@@ -28,8 +28,8 @@ use crate::font::Fonts;
 use crate::layout;
 use crate::settings::{self, Settings};
 use crate::stats::{Stage, Stats, Unsupported};
-use crate::style::{BoxDisplay, Style, StyleCache};
-use crate::tree::{self, Tree};
+use crate::style::{Style, StyleCache};
+use crate::tree::{self, Tree, TreeImage};
 use count::Counts;
 use image_size::read_image_size;
 
@@ -178,10 +178,7 @@ fn entities(text: &str, destination: Destination) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-type ResourceLoader = Box<dyn FnMut(&str) -> Option<Vec<u8>> + Send>;
-
 enum Source {
-    Documents(ResourceLoader),
     Epub(Box<epub::Epub>),
     Files,
 }
@@ -205,7 +202,6 @@ impl Store {
         match &mut self.source {
             Source::Epub(book) => book.read(path),
             Source::Files => std::fs::read(path).ok(),
-            Source::Documents(read) => read(path),
         }
     }
 
@@ -222,9 +218,6 @@ impl tree::Resources for Store {
 
         let size = match &mut self.source {
             Source::Epub(book) => book.open_file(path).and_then(read_image_size),
-            Source::Documents(read) => {
-                read(path).and_then(|bytes| read_image_size(bytes.as_slice()))
-            }
             Source::Files => File::open(path)
                 .ok()
                 .map(BufReader::new)
@@ -521,14 +514,14 @@ impl Book {
     pub fn epub(&self) -> Option<&epub::Epub> {
         match &self.store.source {
             Source::Epub(book) => Some(book),
-            Source::Files | Source::Documents(_) => None,
+            Source::Files => None,
         }
     }
 
     pub fn epub_mut(&mut self) -> Option<&mut epub::Epub> {
         match &mut self.store.source {
             Source::Epub(book) => Some(book),
-            Source::Files | Source::Documents(_) => None,
+            Source::Files => None,
         }
     }
 
@@ -547,20 +540,34 @@ impl Book {
     }
 
     pub fn image_bytes(&mut self, tree: &Tree, image: u32) -> Option<Vec<u8>> {
-        self.image_data(tree, image).map(|(bytes, _)| bytes)
+        let image = tree.image(image)?;
+        let bytes = self.image_data(image)?;
+        if !crate::svg::svg_prefix(&bytes) {
+            return Some(bytes);
+        }
+
+        let mut png = Cursor::new(Vec::new());
+        self.decoded_svg(image, &bytes)?
+            .write_to(&mut png, image::ImageFormat::Png)
+            .ok()?;
+        Some(png.into_inner())
     }
 
-    fn image_data(&mut self, tree: &Tree, image: u32) -> Option<(Vec<u8>, bool)> {
-        let image = tree.image(image)?;
-        let mut bytes = match &image.embedded {
-            Some(data) => data.to_vec(),
-            None => self.store.read(&image.path)?,
-        };
-        let is_svg = crate::svg::svg_prefix(&bytes);
-        if is_svg {
-            bytes = embedded::with_resources(bytes, &image.path, &mut self.store);
+    fn image_data(&mut self, image: &TreeImage) -> Option<Vec<u8>> {
+        match &image.embedded {
+            Some(data) => Some(data.to_vec()),
+            None => self.store.read(&image.path),
         }
-        Some((bytes, is_svg))
+    }
+
+    fn decoded_svg(&mut self, image: &TreeImage, bytes: &[u8]) -> Option<image::RgbaImage> {
+        let store = Mutex::new(&mut self.store);
+        crate::svg::decode(bytes, |href| {
+            store
+                .lock()
+                .unwrap()
+                .read(&tree::resolve(&image.path, href))
+        })
     }
 
     pub fn decoded_image(
@@ -569,13 +576,14 @@ impl Book {
         image: u32,
         grey: bool,
     ) -> Option<image::DynamicImage> {
-        let (bytes, is_svg) = self.image_data(tree, image)?;
+        let image = tree.image(image)?;
+        let bytes = self.image_data(image)?;
         if grey && let Some(pixels) = decode_grey_jpeg(&bytes) {
             return Some(image::DynamicImage::ImageLuma8(pixels));
         }
 
-        let pixels = if is_svg {
-            crate::svg::decode(&bytes)?
+        let pixels = if crate::svg::svg_prefix(&bytes) {
+            self.decoded_svg(image, &bytes)?
         } else if bytes.get(4..8) == Some(b"ftyp") {
             crate::platform::decode_image(&bytes)?
         } else {
@@ -806,48 +814,6 @@ impl<'a> tree::DocumentNode<'a> for Node<'a, '_> {
 
     fn attribute(self, name: &str) -> Option<&'a str> {
         Node::attribute(&self, name)
-    }
-
-    fn in_text(self, mut display: impl FnMut(Self) -> BoxDisplay) -> bool {
-        [true, false].into_iter().any(|forward| {
-            let mut node = self;
-            loop {
-                let sibling = if forward {
-                    node.next_sibling()
-                } else {
-                    node.prev_sibling()
-                };
-                let Some(next) = sibling else {
-                    let Some(parent) = node.parent_element() else {
-                        return false;
-                    };
-                    if display(parent) != BoxDisplay::Inline {
-                        return false;
-                    }
-                    node = parent;
-                    continue;
-                };
-                node = next;
-                while node.is_element() {
-                    match display(node) {
-                        BoxDisplay::None => break,
-                        BoxDisplay::Block => return false,
-                        _ if node.has_tag_name("br") => return false,
-                        _ => {}
-                    }
-                    let child = if forward {
-                        node.first_child()
-                    } else {
-                        node.last_child()
-                    };
-                    let Some(child) = child else { break };
-                    node = child;
-                }
-                if node.is_text() && node.text().is_some_and(|text| !text.trim().is_empty()) {
-                    return true;
-                }
-            }
-        })
     }
 
     fn wrapped_image(self) -> Option<&'a str> {

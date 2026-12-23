@@ -13,11 +13,11 @@ pub fn read_image_size(mut reader: impl Read) -> Option<(u32, u32)> {
         [0xff, 0xd8, ..] => jpeg_size(start[2..].chain(reader)),
         [b'R', b'I', b'F', b'F'] if start.get(8..12)? == b"WEBP" => webp_size(&start),
         _ if start.get(4..8) == Some(b"ftyp") => {
-            reader.take(64 * 1024 * 1024).read_to_end(&mut start).ok()?;
+            reader.read_to_end(&mut start).ok()?;
             crate::platform::pixel_size(&start)
         }
         _ if crate::svg::svg_prefix(&start) => {
-            reader.take(8 * 1024 * 1024).read_to_end(&mut start).ok()?;
+            reader.read_to_end(&mut start).ok()?;
             let doc = crate::svg::document(&start)?;
             let root = doc.root_element();
             let (width, height) = crate::tree::svg_size(root).unwrap_or((300.0, 150.0));

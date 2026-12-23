@@ -127,9 +127,16 @@ pub(crate) fn document(bytes: &[u8]) -> Option<usvg::roxmltree::Document<'_>> {
     (doc.root_element().tag_name().name() == "svg").then_some(doc)
 }
 
-pub(crate) fn parse(bytes: &[u8], fonts: Option<&Fonts>) -> Result<usvg::Tree, usvg::Error> {
+pub(crate) fn parse(
+    bytes: &[u8],
+    fonts: Option<&Fonts>,
+    read_image: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync,
+) -> Result<usvg::Tree, usvg::Error> {
     let mut resolvers = usvg::Resolvers::default();
-    resolvers.image_href.resolve_string = Box::new(|_, _, _| None);
+    resolvers.image_href.resolve_string = Box::new(|href, options, resolvers| {
+        let data = Arc::new(read_image(href)?);
+        (resolvers.image_href.resolve_data)("text/plain", data, options, resolvers)
+    });
     let options = match fonts {
         Some(fonts) => {
             let resolver = fonts.svg.resolver(fonts);
@@ -145,8 +152,11 @@ pub(crate) fn parse(bytes: &[u8], fonts: Option<&Fonts>) -> Result<usvg::Tree, u
 }
 
 #[cfg(feature = "books")]
-pub(crate) fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
-    let tree = parse(bytes, None).ok()?;
+pub(crate) fn decode(
+    bytes: &[u8],
+    read_image: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync,
+) -> Option<image::RgbaImage> {
+    let tree = parse(bytes, None, read_image).ok()?;
     let size = tree.size().to_int_size();
     let (width, height) = (size.width(), size.height());
     if u64::from(width) * u64::from(height) > 64 * 1024 * 1024 {

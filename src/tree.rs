@@ -151,7 +151,6 @@ pub struct TreeImage {
     pub is_svg: bool,
     pub is_illustration: bool,
     pub is_gaiji: bool,
-    pub in_text: bool,
 }
 
 impl TreeImage {
@@ -345,10 +344,6 @@ pub trait DocumentNode<'a>: Copy {
     fn parent(self) -> Option<Self>;
     fn children(self) -> impl Iterator<Item = Self>;
 
-    fn in_text(self, _display: impl FnMut(Self) -> BoxDisplay) -> bool {
-        false
-    }
-
     fn wrapped_image(self) -> Option<&'a str> {
         None
     }
@@ -484,15 +479,6 @@ impl<'a, 's, N: DocumentNode<'s>> TreeBuilder<'a, N> {
         }
 
         self.flush(&mut root.children);
-        if !self.has_text
-            && let [image] = self.tree.images.as_mut_slice()
-            && image.width == 0.0
-            && image.height == 0.0
-            && image.alt.as_deref() == Some("")
-        {
-            image.width = style.font_size;
-            image.height = style.font_size;
-        }
         self.tree.is_image_page =
             self.block_image_count == 1 && !self.has_text && html.tag() != "svg";
         self.tree.root = Some(root);
@@ -955,7 +941,6 @@ impl<'a, 's, N: DocumentNode<'s>> TreeBuilder<'a, N> {
             height,
             is_svg: node.tag() == "svg",
             is_illustration: false,
-            in_text: false,
             is_gaiji: node.attribute("class").is_some_and(|class| {
                 class
                     .as_bytes()
@@ -964,12 +949,7 @@ impl<'a, 's, N: DocumentNode<'s>> TreeBuilder<'a, N> {
             }),
         };
         let (used_width, used_height) = fit_image(&style, &image, None, None);
-        image.in_text = image.is_gaiji
-            && node.tag() == "img"
-            && matches!(style.display, BoxDisplay::Inline | BoxDisplay::InlineBlock)
-            && node.in_text(|n| (self.styler)(n, false).display);
-        image.is_illustration = !image.in_text
-            && used_width.max(used_height) > ILLUSTRATION_EMS * style.font_size
+        image.is_illustration = used_width.max(used_height) > ILLUSTRATION_EMS * style.font_size
             && used_width.min(used_height) > style.font_size;
         self.tree.images.push(image);
 

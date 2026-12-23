@@ -961,7 +961,7 @@ impl<'a> Painter<'a> {
         self.mask_sources
             .entry(Arc::clone(data))
             .or_insert_with(|| {
-                let svg = svg::parse(data, Some(self.fonts));
+                let svg = svg::parse(data, Some(self.fonts), |_| None);
                 match svg {
                     Ok(tree) => Some(Rc::new(MaskSource::Svg(Box::new(tree)))),
                     Err(_) => image::load_from_memory(data)
@@ -1681,7 +1681,7 @@ pub fn fit_svg(bytes: &[u8], max_size: u32, fonts: &Fonts) -> Option<Canvas> {
     if max_size == 0 {
         return None;
     }
-    let tree = svg::parse(bytes, Some(fonts)).ok()?;
+    let tree = svg::parse(bytes, Some(fonts), |_| None).ok()?;
     let size = tree.size();
     let scale = max_size as f32 / size.width().max(size.height());
     let width = (size.width() * scale).round().max(1.0) as u32;
@@ -1705,7 +1705,7 @@ pub fn decode_image(
         if width == 0 || height == 0 {
             return None;
         }
-        let tree = svg::parse(bytes, Some(fonts)).ok()?;
+        let tree = svg::parse(bytes, Some(fonts), |_| None).ok()?;
         let size = tree.size();
         let transform =
             zeno::Transform::scale(width as f32 / size.width(), height as f32 / size.height());

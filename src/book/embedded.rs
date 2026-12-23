@@ -1,8 +1,6 @@
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use roxmltree::{Attribute, Node};
 
-use super::{Store, read_image_size};
+use super::read_image_size;
 use crate::tree::{self, EmbeddedImage};
 
 fn image_href<'a, 'input>(image: Node<'a, 'input>) -> Option<Attribute<'a, 'input>> {
@@ -99,52 +97,4 @@ pub(super) fn data_image(url: &str) -> Option<EmbeddedImage> {
         bytes: bytes.into(),
         size: (width as f32, height as f32),
     })
-}
-
-pub(super) fn with_resources(bytes: Vec<u8>, path: &str, store: &mut Store) -> Vec<u8> {
-    let Some(document) = crate::svg::document(&bytes) else {
-        return bytes;
-    };
-    let source = document.input_text();
-    let mut remaining = 24 * 1024 * 1024usize;
-    let mut out = String::new();
-    let mut at = 0;
-    for image in document
-        .descendants()
-        .filter(|node| node.has_tag_name("image"))
-        .take(1024)
-    {
-        let Some(href) = image_href(image) else {
-            continue;
-        };
-        let range = href.range_value();
-        if range.start < at || range.start < image.range().start || range.end > image.range().end {
-            continue;
-        }
-        let target = href.value();
-        if target.contains(':') || target.starts_with(['#', '/']) {
-            continue;
-        }
-        let Some(data) = store.read(&tree::resolve(path, target)) else {
-            continue;
-        };
-        let Ok(format) = image::guess_format(&data) else {
-            continue;
-        };
-        let Some(left) = remaining.checked_sub(data.len()) else {
-            break;
-        };
-        remaining = left;
-        out.push_str(&source[at..range.start]);
-        out.push_str("data:");
-        out.push_str(format.to_mime_type());
-        out.push_str(";base64,");
-        STANDARD.encode_string(data, &mut out);
-        at = range.end;
-    }
-    if at == 0 {
-        return bytes;
-    }
-    out.push_str(&source[at..]);
-    out.into_bytes()
 }

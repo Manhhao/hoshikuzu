@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::book::count::Counts;
 use crate::book::epub;
-use crate::book::{Book, LoadedSpineItem, Source, Store};
+use crate::book::{Book, LoadedSpineItem};
 use crate::display::{self, DisplayList, RectItem, Shape};
 use crate::font::Fonts;
 use crate::geom::Rect;
@@ -388,42 +388,9 @@ impl Reader {
         settings.is_paired = settings.shows_spread(size);
         (settings.page_width, settings.page_height) = settings.page_size(size);
 
-        let book = Book::open(path, &settings, Vec::new())?;
-        Ok(Self::from_book(book, settings, fonts, size, 0))
-    }
-
-    pub fn from_documents(
-        spine: Vec<String>,
-        read: impl FnMut(&str) -> Option<Vec<u8>> + Send + 'static,
-        mut settings: Settings,
-        fonts: Fonts,
-        size: (f32, f32),
-        initial: usize,
-    ) -> Result<Reader, String> {
-        if initial >= spine.len() {
-            return Err("the starting document is not in the spine".into());
-        }
-        settings.is_paired = settings.shows_spread(size);
-        (settings.page_width, settings.page_height) = settings.page_size(size);
-        let store = Store {
-            source: Source::Documents(Box::new(read)),
-            image_sizes: FxHashMap::default(),
-            fonts: Default::default(),
-        };
-        let book = Book::new(store, spine, Vec::new(), &settings, Vec::new());
-        Ok(Self::from_book(book, settings, fonts, size, initial))
-    }
-
-    fn from_book(
-        mut book: Book,
-        settings: Settings,
-        fonts: Fonts,
-        size: (f32, f32),
-        initial: usize,
-    ) -> Reader {
+        let mut book = Book::open(path, &settings, Vec::new())?;
         let mut shaper = Shaper::new(fonts, settings.vertical_writing, settings.allows_hanging());
-        let laid_spine_item =
-            lay_out_spine_item(&mut book, &mut shaper, &settings, initial, Vec::new());
+        let laid_spine_item = lay_out_spine_item(&mut book, &mut shaper, &settings, 0, Vec::new());
         let mut reader = Reader {
             spine: book.spine.clone(),
             engine: Arc::new(Mutex::new(Engine { book, shaper })),
@@ -432,7 +399,7 @@ impl Reader {
             settings,
             size,
             background: [255, 255, 255, 255],
-            spine_index: initial,
+            spine_index: 0,
             page: 0,
             position: 0,
             scroll_offset: 0.0,
@@ -444,7 +411,7 @@ impl Reader {
             reader.fill_neighbors();
         }
 
-        reader
+        Ok(reader)
     }
 
     pub fn spine_index(&self) -> usize {
