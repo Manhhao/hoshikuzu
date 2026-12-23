@@ -45,6 +45,8 @@ use css::types::Display;
 #[cfg(any(test, feature = "tools"))]
 pub use css::serialize::computed_value;
 
+pub const E_INK_CSS: &str = include_str!("eink.css");
+
 pub struct PopupDefaults {
     pub family: String,
     pub kanji_family: String,
@@ -1097,7 +1099,7 @@ mod tests {
     }
 
     #[test]
-    fn host_defaults_follow_the_base_sheet_and_precede_custom_styles() {
+    fn e_ink_defaults_preserve_incremental_layout_and_precede_custom_styles() {
         let mut popup = Popup::new((400.0, 300.0), 1.0, &defaults());
         let entry = LookupResult {
             glossaries: vec![GlossaryEntry {
@@ -1121,7 +1123,8 @@ mod tests {
         };
 
         assert!(shadows(&popup) > 0);
-        popup.add_base_css(".glossary-group { box-shadow: none; }");
+        popup.add_base_css(E_INK_CSS);
+        assert!(!popup.base_needs_full_tree);
         popup.flush_stylesheets();
         assert_eq!(shadows(&popup), 0);
         popup.set_settings(PopupSettings {
@@ -1130,6 +1133,39 @@ mod tests {
         });
         popup.flush_stylesheets();
         assert_eq!(shadows(&popup), 1);
+    }
+
+    #[test]
+    fn e_ink_labels_and_borders_follow_the_theme() {
+        use css::values::Rgba;
+
+        let mut popup = Popup::new((400.0, 300.0), 1.0, &defaults());
+        popup.add_base_css(E_INK_CSS);
+        popup.flush_stylesheets();
+        let entry = LookupResult {
+            frequencies: vec![FrequencyEntry {
+                dictionary: "D".into(),
+                frequencies: vec![Frequency::default()],
+            }],
+            ..Default::default()
+        };
+        let mut document = popup.styled_entry(&entry, 0, 366.0);
+        let label = (0..document.dom.nodes.len())
+            .find(|&id| document.has_class(id, "frequency-dict-label"))
+            .unwrap();
+
+        for (dark, ink) in [(false, Rgba::BLACK), (true, Rgba::new(1.0, 1.0, 1.0, 1.0))] {
+            popup.set_dark(dark);
+            popup.flush_stylesheets();
+            document.set_theme(&popup);
+            document.restyle(&popup);
+            let style = document.computed_style(label).unwrap();
+            assert_eq!(style.inherited_text.color.resolve(Rgba::TRANSPARENT), ink);
+            assert_eq!(
+                style.border.border_right_color.resolve(Rgba::TRANSPARENT),
+                ink
+            );
+        }
     }
 
     #[test]
