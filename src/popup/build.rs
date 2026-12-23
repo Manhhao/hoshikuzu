@@ -1,8 +1,6 @@
 use serde::Deserialize;
 use serde_json::Value;
-use std::borrow::Borrow;
 
-use super::FxHashMap;
 use super::content::{ContentElement, ContentNode, GlossItem, ImageData, STYLE_PROPERTIES};
 use super::mining::CardMedia;
 use crate::css::dom::Dom;
@@ -263,37 +261,6 @@ impl Default for PopupSettings {
             two_column_layout: false,
         }
     }
-}
-
-impl PopupSettings {
-    pub(super) fn expanded(&self, name: &str, first: bool) -> bool {
-        first && self.expand_first_dictionary
-            || match self.collapse_mode {
-                CollapseMode::CollapseAll => false,
-                CollapseMode::ExpandAll => true,
-                CollapseMode::Custom => !self.collapsed_dictionaries.iter().any(|d| d == name),
-            }
-    }
-}
-
-pub(super) fn by_dictionary<T: Borrow<GlossaryEntry>>(
-    glossaries: impl IntoIterator<Item = T>,
-) -> Vec<Vec<T>> {
-    let mut groups: Vec<Vec<T>> = Vec::new();
-    let mut indexes = FxHashMap::default();
-    for glossary in glossaries {
-        let name = &glossary.borrow().dictionary;
-        let index = if let Some(&index) = indexes.get(name) {
-            index
-        } else {
-            let index = groups.len();
-            indexes.insert(name.clone(), index);
-            groups.push(Vec::new());
-            index
-        };
-        groups[index].push(glossary);
-    }
-    groups
 }
 
 pub struct Builder<'a> {
@@ -763,23 +730,6 @@ impl Builder<'_> {
         settings: &PopupSettings,
         root_attributes: &[(&str, &str)],
     ) {
-        let groups = by_dictionary(&entry.glossaries);
-        let sections = self.entry_header(entry, index, settings, root_attributes, groups.len());
-        for (k, group) in groups.into_iter().enumerate() {
-            let name = &group[0].dictionary;
-            let details = self.summary(sections, name, settings.expanded(name, k == 0));
-            self.section(details, name, &group);
-        }
-    }
-
-    pub(super) fn entry_header(
-        &mut self,
-        entry: &LookupResult,
-        index: usize,
-        settings: &PopupSettings,
-        root_attributes: &[(&str, &str)],
-        dictionaries: usize,
-    ) -> usize {
         let body = self.body(root_attributes);
         let container = self.element(body, "div", None);
         self.dom.set_attribute(container, "id", "entries-container");
@@ -795,36 +745,53 @@ impl Builder<'_> {
         self.header(item, entry, index, settings);
         self.tag_rows(item, entry, settings);
 
-        self.element(
+        let mut dictionaries: Vec<&str> = Vec::new();
+        for glossary in &entry.glossaries {
+            if !dictionaries.contains(&glossary.dictionary.as_str()) {
+                dictionaries.push(&glossary.dictionary);
+            }
+        }
+
+        let sections = self.element(
             item,
             "div",
-            Some(if dictionaries == 1 {
+            Some(if dictionaries.len() == 1 {
                 "glossary-sections single-section"
             } else {
                 "glossary-sections"
             }),
-        )
-    }
+        );
 
-    pub(super) fn summary(&mut self, sections: usize, dictionary: &str, expanded: bool) -> usize {
-        let details = self.element(sections, "details", Some("glossary-group"));
-        self.dom
-            .set_attribute(details, "data-dictionary", dictionary.to_owned());
-        if expanded {
-            self.dom.set_attribute(details, "open", "");
+        for (k, dictionary) in dictionaries.into_iter().enumerate() {
+            let details = self.element(sections, "details", Some("glossary-group"));
+            self.dom
+                .set_attribute(details, "data-dictionary", dictionary.to_owned());
+
+            let custom = settings.collapse_mode == CollapseMode::Custom
+                && settings
+                    .collapsed_dictionaries
+                    .iter()
+                    .any(|collapsed_dictionary| collapsed_dictionary == dictionary);
+            let collapsed = settings.collapse_mode == CollapseMode::CollapseAll || custom;
+
+            if !collapsed || (settings.expand_first_dictionary && k == 0) {
+                self.dom.set_attribute(details, "open", "");
+            }
+
+            let summary = self.element(details, "summary", Some("dict-label"));
+            let label = self.element(summary, "span", Some("dict-name"));
+            self.dom.add_text(label, dictionary.to_owned());
+
+            let glossaries: Vec<&GlossaryEntry> = entry
+                .glossaries
+                .iter()
+                .filter(|glossary| glossary.dictionary == dictionary)
+                .collect();
+            self.section(details, dictionary, &glossaries);
         }
-        let summary = self.element(details, "summary", Some("dict-label"));
-        let label = self.element(summary, "span", Some("dict-name"));
-        self.dom.add_text(label, dictionary.to_owned());
-        details
     }
 
-    pub(super) fn section<T: Borrow<GlossaryEntry>>(
-        &mut self,
-        parent: usize,
-        dictionary: &str,
-        glossaries: &[T],
-    ) {
+    fn section(&mut self, parent: usize, dictionary: &str, glossaries: &[&GlossaryEntry]) {
         self.dictionary = dictionary.to_string();
 
         let wrapper = self.element(parent, "div", None);
@@ -835,7 +802,7 @@ impl Builder<'_> {
         for tag in parse_tags(
             glossaries
                 .first()
-                .map_or("", |glossary| glossary.borrow().term_tags.as_str()),
+                .map_or("", |glossary| glossary.term_tags.as_str()),
         ) {
             if !term_tags.contains(&tag) {
                 term_tags.push(tag);
@@ -848,7 +815,7 @@ impl Builder<'_> {
             let list = self.element(wrapper, "ol", None);
             let mut previous: Option<Vec<&str>> = None;
 
-            for glossary in glossaries.iter().map(Borrow::borrow) {
+            for glossary in glossaries {
                 let item = self.element(list, "li", None);
                 let parsed: Vec<&str> = parse_tags(&glossary.definition_tags)
                     .filter(|tag| !tag.bytes().all(|byte| byte.is_ascii_digit()))
@@ -875,7 +842,7 @@ impl Builder<'_> {
                 previous = Some(parts_of_speech);
             }
         } else {
-            for glossary in glossaries.iter().map(Borrow::borrow) {
+            for glossary in glossaries {
                 let item = self.element(wrapper, "div", None);
                 let tags: Vec<&str> = parse_tags(&glossary.definition_tags)
                     .filter(|tag| !tag.bytes().all(|byte| byte.is_ascii_digit()))
@@ -910,7 +877,12 @@ impl Builder<'_> {
         );
 
         for entry in &kanji.entries {
-            let details = self.summary(sections, &entry.dict_name, true);
+            let details = self.element(sections, "details", Some("glossary-group"));
+            self.dom.set_attribute(details, "open", "");
+
+            let summary = self.element(details, "summary", Some("dict-label"));
+            let label = self.element(summary, "span", Some("dict-name"));
+            self.dom.add_text(label, entry.dict_name.clone());
 
             let wrapper = self.element(details, "div", None);
             self.dom

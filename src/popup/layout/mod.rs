@@ -785,7 +785,7 @@ impl<'a> BoxTree<'a> {
         self.add_pseudo_box(block, node, PseudoElement::Before, out, run, positioned);
 
         let mut next = self.document.dom.nodes[node].first_child;
-        while let Some(child) = next {
+        while let Some(child) = next.filter(|&child| Some(child) != self.document.layout_end) {
             next = self.document.dom.nodes[child].next_sibling;
             let Some(style) = self.style(child) else {
                 if matches!(self.document.dom.nodes[child].kind, Kind::Text(_)) {

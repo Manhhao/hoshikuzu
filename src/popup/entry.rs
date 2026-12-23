@@ -3,7 +3,7 @@ use super::layout::{self, ElementHit, PopupLayout, PopupScan, SelectableText, Te
 use super::{ButtonSlot, KanjiResult, LookupResult, Popup, PopupLink};
 use crate::shape::Shaper;
 
-use super::{Dom, FxHashMap, GlossaryEntry, Styled, build};
+use super::{Dom, FxHashMap, Styled};
 use crate::geom::Rect;
 use crate::layout::query::Caret;
 use std::ops::Range;
@@ -15,96 +15,7 @@ pub struct PopupDocument {
     pub(super) styles: Vec<Option<Styled>>,
     pub(super) container_sizes: FxHashMap<usize, (f32, f32)>,
     pub(super) asks_containers: bool,
-    pub(super) dictionaries: Dictionaries,
-}
-
-#[derive(Default)]
-pub(super) struct Dictionaries {
-    sections: usize,
-    remaining: std::vec::IntoIter<(bool, Vec<GlossaryEntry>)>,
-    folded: FxHashMap<usize, Vec<GlossaryEntry>>,
-}
-
-impl Dictionaries {
-    fn append(&mut self, builder: &mut build::Builder, first_only: bool) {
-        for (expanded, group) in self.remaining.by_ref() {
-            let name = &group[0].dictionary;
-            let details = builder.summary(self.sections, name, expanded);
-            if expanded {
-                builder.section(details, name, &group);
-                if first_only {
-                    break;
-                }
-            } else {
-                self.folded.insert(details, group);
-            }
-        }
-    }
-}
-
-impl PopupDocument {
-    fn append_dictionaries(&mut self, popup: &Popup) -> bool {
-        if self.dictionaries.remaining.len() == 0 {
-            return false;
-        }
-        self.dictionaries
-            .append(&mut popup.builder(&mut self.dom), false);
-        self.restyle(popup);
-        true
-    }
-
-    fn group_element(&self, name: &[usize], path: &[usize]) -> Option<usize> {
-        let group = self.elements_with_class("glossary-group").find(|&n| {
-            self.attribute(n, "data-dictionary")
-                .is_some_and(|dictionary| {
-                    dictionary.bytes().map(usize::from).eq(name.iter().copied())
-                })
-        })?;
-        path.iter()
-            .rev()
-            .try_fold(group, |parent, &index| self.children(parent).nth(index))
-    }
-
-    fn record_group_toggle(&mut self, mut element: usize) {
-        let Some(group) = self.closest_with_class(element, "glossary-group") else {
-            return;
-        };
-        let Some(name) = self.dom.nodes[group]
-            .element()
-            .unwrap()
-            .attribute("data-dictionary")
-        else {
-            return;
-        };
-        *self.toggled.last_mut().unwrap() = DICTIONARY_NAME + name.len();
-        self.toggled.extend(name.bytes().map(usize::from));
-        let depth = self.toggled.len();
-        self.toggled.push(0);
-        while element != group {
-            let parent = self.parent(element).unwrap();
-            let index = self
-                .children(parent)
-                .position(|child| child == element)
-                .unwrap();
-            self.toggled.push(index);
-            self.toggled[depth] += 1;
-            element = parent;
-        }
-    }
-
-    pub fn toggle_details(&mut self, popup: &Popup, details: usize) {
-        if let Some(group) = self.dictionaries.folded.remove(&details) {
-            popup
-                .builder(&mut self.dom)
-                .section(details, &group[0].dictionary, &group);
-            self.dom.set_attribute(details, "open", "");
-            self.restyle(popup);
-        } else {
-            let open = (!self.dom.has_attribute(details, "open")).then_some("");
-            self.set_attribute(popup, details, "open", open);
-        }
-        self.toggled.push(details);
-    }
+    pub(super) layout_end: Option<usize>,
 }
 
 pub enum PopupAction {
@@ -122,8 +33,6 @@ pub struct MiningButton {
     pub enabled: bool,
     pub show_note: bool,
 }
-
-const DICTIONARY_NAME: usize = 1 << 30;
 
 pub struct PopupEntry {
     pub(crate) document: PopupDocument,
@@ -145,71 +54,19 @@ impl PopupEntry {
     pub fn open_first_dictionary(
         popup: &Popup,
         shaper: &mut Shaper,
-        result: LookupResult,
+        result: &LookupResult,
         index: usize,
         width: f32,
     ) -> Self {
-        Self::open_groups(popup, shaper, result, index, width, true)
-    }
-
-    pub fn open_dictionaries(
-        popup: &Popup,
-        shaper: &mut Shaper,
-        result: LookupResult,
-        index: usize,
-        width: f32,
-    ) -> Self {
-        Self::open_groups(popup, shaper, result, index, width, false)
-    }
-
-    fn open_groups(
-        popup: &Popup,
-        shaper: &mut Shaper,
-        mut result: LookupResult,
-        index: usize,
-        width: f32,
-        first_only: bool,
-    ) -> Self {
-        let settings = &popup.settings;
-        if popup.base_needs_full_tree
-            || !settings.custom_css.is_empty()
-            || settings.two_column_layout
-        {
-            return Self::open(popup, shaper, &result, index, width);
-        }
-
-        let groups = build::by_dictionary(std::mem::take(&mut result.glossaries));
-        let remaining = groups
-            .into_iter()
-            .enumerate()
-            .map(|(k, group)| (settings.expanded(&group[0].dictionary, k == 0), group))
-            .collect::<Vec<_>>()
-            .into_iter();
-        let mut dictionaries = Dictionaries {
-            remaining,
-            ..Default::default()
-        };
-        let mut document = popup.build_document(width, |builder, attributes| {
-            dictionaries.sections = builder.entry_header(
-                &result,
-                index,
-                settings,
-                attributes,
-                dictionaries.remaining.len(),
-            );
-            dictionaries.append(builder, first_only);
-        });
-        document.dictionaries = dictionaries;
-        document.restyle(popup);
+        let mut document = popup.styled_entry(result, index, width);
+        document.layout_end = document.after_first_open_dictionary();
         Self::new(popup, shaper, document)
     }
 
-    pub fn has_more_dictionaries(&self) -> bool {
-        self.document.dictionaries.remaining.len() > 0
-    }
-
-    pub fn append_dictionaries(&mut self, popup: &Popup, shaper: &mut Shaper) -> bool {
-        self.update(popup, shaper, PopupDocument::append_dictionaries)
+    pub fn lay_out_rest(&mut self, popup: &Popup, shaper: &mut Shaper) -> bool {
+        self.update(popup, shaper, |document, _| {
+            document.layout_end.take().is_some()
+        })
     }
 
     pub fn open_kanji(
@@ -278,37 +135,11 @@ impl PopupEntry {
 
     pub fn toggle(&mut self, popup: &Popup, shaper: &mut Shaper, elements: &[usize]) {
         self.update(popup, shaper, |document, popup| {
-            let mut changed = document.append_dictionaries(popup);
-            let mut ids = elements;
-            while let Some((&id, tail)) = ids.split_first() {
-                ids = tail;
-                let element = if let Some(len) = id.checked_sub(DICTIONARY_NAME) {
-                    let Some((name, rest)) = ids.split_at_checked(len) else {
-                        break;
-                    };
-                    let Some((&depth, rest)) = rest.split_first() else {
-                        break;
-                    };
-                    let Some((path, rest)) = rest.split_at_checked(depth) else {
-                        break;
-                    };
-                    ids = rest;
-                    let Some(element) = document.group_element(name, path) else {
-                        continue;
-                    };
-                    element
-                } else {
-                    id
-                };
-                let count = document.toggled.len();
+            document.layout_end = None;
+            for &element in elements {
                 document.toggle(popup, element);
-                if document.toggled.len() == count {
-                    continue;
-                }
-                document.record_group_toggle(element);
-                changed = true;
             }
-            changed
+            true
         });
     }
 

@@ -1339,7 +1339,7 @@ fn is_same_element(twin: &Node, node: &Node) -> bool {
         && twin.state == element.state
 }
 
-pub(crate) fn needs_revalidation(selector: &Selector<Impl>) -> bool {
+fn needs_revalidation(selector: &Selector<Impl>) -> bool {
     selector
         .iter_raw_match_order()
         .any(|component| match component {

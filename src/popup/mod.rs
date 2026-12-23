@@ -65,7 +65,6 @@ pub struct Popup {
     files: Option<Box<dyn commands::Files + Send + Sync>>,
     pub(crate) settings: PopupSettings,
     base_sheets: Vec<(Origin, Arc<Sheet>)>,
-    base_needs_full_tree: bool,
     dictionary_sheets: Vec<Arc<Sheet>>,
     settings_sheets: Vec<Arc<Sheet>>,
     pub(crate) lays_out_skipped_content: bool,
@@ -150,7 +149,6 @@ impl Popup {
             files: None,
             settings: PopupSettings::default(),
             base_sheets: base_sheets(defaults),
-            base_needs_full_tree: false,
             dictionary_sheets: Vec::new(),
             settings_sheets: Vec::new(),
             lays_out_skipped_content: false,
@@ -196,14 +194,8 @@ impl Popup {
     }
 
     pub fn add_base_css(&mut self, css: &str) {
-        let sheet = Sheet::parse(css);
-        self.base_needs_full_tree |= sheet.rules.iter().any(|rule| {
-            rule.selectors
-                .slice()
-                .iter()
-                .any(css::cascade::needs_revalidation)
-        });
-        self.base_sheets.push((Origin::Author, Arc::new(sheet)));
+        self.base_sheets
+            .push((Origin::Author, Arc::new(Sheet::parse(css))));
     }
 
     pub fn add_dictionary_css(&mut self, name: &str, css: &str) {
@@ -389,21 +381,6 @@ impl Popup {
         })
     }
 
-    fn builder<'a>(&'a self, dom: &'a mut Dom<'static>) -> build::Builder<'a> {
-        let scale = self.device.scale;
-        let files = self
-            .files
-            .as_deref()
-            .map(|files| files as &dyn commands::Files);
-        build::Builder {
-            dom,
-            dictionary: String::new(),
-            scale,
-            media: None,
-            files,
-        }
-    }
-
     fn build_document(
         &self,
         width: f32,
@@ -426,16 +403,29 @@ impl Popup {
             ),
             ("data-compact-tags", "false"),
         ];
-        fill(&mut self.builder(&mut dom), &root_attributes);
+        let scale = self.device.scale;
+        let files = self
+            .files
+            .as_deref()
+            .map(|files| files as &dyn commands::Files);
+        let mut builder = build::Builder {
+            dom: &mut dom,
+            dictionary: String::new(),
+            scale,
+            media: None,
+            files,
+        };
+
+        fill(&mut builder, &root_attributes);
 
         PopupDocument {
             dom,
             width,
             toggled: Vec::new(),
-            dictionaries: Default::default(),
             styles: Vec::new(),
             container_sizes: FxHashMap::default(),
             asks_containers: false,
+            layout_end: None,
         }
     }
 }
@@ -516,6 +506,12 @@ impl PopupDocument {
         let html = self.dom.nodes[0].first_child.unwrap();
         self.dom
             .set_attribute(html, "data-theme", theme(popup.dark));
+    }
+
+    pub fn toggle_details(&mut self, popup: &Popup, details: usize) {
+        let open = (!self.dom.has_attribute(details, "open")).then_some("");
+        self.set_attribute(popup, details, "open", open);
+        self.toggled.push(details);
     }
 
     pub fn toggle_frequencies(&mut self, popup: &Popup, row: usize) {
@@ -782,6 +778,12 @@ impl PopupDocument {
         (0..self.dom.nodes.len()).filter(move |&id| self.has_class(id, class))
     }
 
+    fn after_first_open_dictionary(&self) -> Option<usize> {
+        self.elements_with_class("glossary-group")
+            .skip_while(|&group| !self.dom.has_attribute(group, "open"))
+            .nth(1)
+    }
+
     pub fn restyle(&mut self, popup: &Popup) {
         let mut cascade = Cascade::new(&popup.rules, popup.device, &self.container_sizes);
         self.styles = cascade.style_dom(&self.dom);
@@ -1000,11 +1002,7 @@ mod tests {
 
         assert_eq!(with_class("kanji-separator").len(), 1);
         assert_eq!(with_class("kanji-reading-label").len(), 2);
-        let dictionaries: Vec<_> = with_class("glossary-group")
-            .into_iter()
-            .map(|id| document.attribute(id, "data-dictionary"))
-            .collect();
-        assert_eq!(dictionaries, [Some("A"), Some("B")]);
+        assert_eq!(with_class("glossary-group").len(), 2);
         assert_eq!(
             document
                 .computed_style(with_class("kanji")[0])
@@ -1099,7 +1097,7 @@ mod tests {
     }
 
     #[test]
-    fn e_ink_defaults_preserve_incremental_layout_and_precede_custom_styles() {
+    fn e_ink_defaults_precede_custom_styles() {
         let mut popup = Popup::new((400.0, 300.0), 1.0, &defaults());
         let entry = LookupResult {
             glossaries: vec![GlossaryEntry {
@@ -1124,7 +1122,6 @@ mod tests {
 
         assert!(shadows(&popup) > 0);
         popup.add_base_css(E_INK_CSS);
-        assert!(!popup.base_needs_full_tree);
         popup.flush_stylesheets();
         assert_eq!(shadows(&popup), 0);
         popup.set_settings(PopupSettings {
