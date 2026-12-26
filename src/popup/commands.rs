@@ -17,7 +17,7 @@ use crate::font::Fonts;
 use crate::geom::Rect;
 use crate::settings::Settings;
 
-use super::layout::{LaidRun, Paint, PopupLayout};
+use super::layout::{LaidRun, Paint, PopupLayout, TermScroll};
 use super::{Popup, PopupDocument};
 
 pub type Radii = [(f32, f32); 4];
@@ -316,7 +316,7 @@ pub fn picture_groups(commands: &[Command]) -> Vec<Range<usize>> {
 }
 
 pub fn split_clip(clip: &[Command], scale: f32) -> (Vec<Rect>, Vec<Rect>) {
-    let Command::PushClip { rect, radii } = &clip[0] else {
+    let Command::PushClip { rect, radii, .. } = &clip[0] else {
         return (Vec::new(), Vec::new());
     };
     let (x0, y0, x1, y1) = (
@@ -656,6 +656,7 @@ pub enum Command {
     PushClip {
         rect: Rect,
         radii: Radii,
+        scroll: Option<TermScroll>,
     },
     PushLayer(Layer),
     Pop,
@@ -1694,6 +1695,7 @@ fn add_box_decorations(
             out.push(Command::PushClip {
                 rect: clip,
                 radii: clip_radii,
+                scroll: None,
             });
             out.extend(fills);
             out.push(Command::Pop);
@@ -2327,7 +2329,11 @@ impl PopupLayout {
                         border_widths(&style, [true; 2]),
                     );
                     moves.push(false);
-                    out.push(Command::PushClip { rect, radii });
+                    out.push(Command::PushClip {
+                        rect,
+                        radii,
+                        scroll: self.term_scroll_of(id),
+                    });
                 }
                 Paint::Pop => {
                     moves.pop();

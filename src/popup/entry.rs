@@ -157,6 +157,10 @@ impl PopupEntry {
         self.document.link(element)
     }
 
+    pub fn scroll_term(&mut self, offset: f32) {
+        self.layout.scroll_term(offset);
+    }
+
     pub fn height(&self) -> f32 {
         self.layout.height()
     }

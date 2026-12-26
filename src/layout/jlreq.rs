@@ -1603,6 +1603,17 @@ impl<'a> ParagraphComposer<'a> {
         item.complex_id == 0 && !can_break(&pair, self.options.kinsoku)
     }
 
+    fn allows_break(&self, last: usize) -> bool {
+        !self.line_end_prohibited(&self.items[last])
+            && !self.line_start_prohibited(&self.items[last + 1])
+    }
+
+    fn is_in_run(&self, last: usize) -> bool {
+        self.items
+            .get(last + 1)
+            .is_some_and(|next| next.class == self.items[last].class)
+    }
+
     // §3.8.2
     fn hangable(&self, k: usize) -> bool {
         self.options.hanging
@@ -1876,7 +1887,6 @@ impl<'a> ParagraphComposer<'a> {
         follows_break: bool,
         available: f32,
     ) -> usize {
-        let items = self.items;
         let mut fit = start;
         while fit + 1 < next_break
             && (self.measure(&(start..fit + 1), follows_break).0 <= EPS
@@ -1885,16 +1895,13 @@ impl<'a> ParagraphComposer<'a> {
             fit += 1;
         }
 
-        let can_end_at = |last: usize| {
-            last + 1 == next_break
-                || !self.line_end_prohibited(&items[last])
-                    && !self.line_start_prohibited(&items[last + 1])
-        };
-        let last_fitting = (start..=fit).rev().find(|&last| {
-            can_end_at(last) && self.measure(&(start..last + 1), follows_break).0 > EPS
-        });
+        let has_width = |last: usize| self.measure(&(start..last + 1), follows_break).0 > EPS;
+        let last_fitting = (start..=fit)
+            .rev()
+            .find(|&last| (last + 1 == next_break || self.allows_break(last)) && has_width(last));
 
         last_fitting
+            .or_else(|| (start..=fit).rev().find(|&last| self.is_in_run(last)))
             .or_else(|| (fit + 1..next_break).find(|&last| self.breakable_after(last)))
             .unwrap_or(next_break - 1)
     }
@@ -1930,10 +1937,10 @@ impl<'a> ParagraphComposer<'a> {
             fit += 1;
         }
 
-        (end..=fit).rev().find(|&last| {
-            !self.line_end_prohibited(&self.items[last])
-                && !self.line_start_prohibited(&self.items[last + 1])
-        })
+        (end..=fit)
+            .rev()
+            .find(|&last| self.allows_break(last))
+            .or_else(|| (end..=fit).rev().find(|&last| self.is_in_run(last)))
     }
 
     // §3.5.4
@@ -3755,5 +3762,19 @@ mod tests {
 
         let text = Sample::new("あ………………い", Kinsoku::VeryStrict);
         assert_eq!(units(&text.compose(6.0, 0.0, &options)), [0..1, 1..7, 7..8]);
+    }
+
+    #[test]
+    fn a_long_run_that_may_not_start_a_line_still_breaks_inside_the_line() {
+        for run in ["！", "！？", "〜", "～", "ー", "。", "、", "」"] {
+            for before in ["あ", "あいう"] {
+                let run = run.repeat(24);
+                let text = Sample::new(&format!("{before}{run}え"), Kinsoku::VeryStrict);
+                for line in text.compose(5.0, 0.0, &options()) {
+                    let end = line.pens.last().unwrap() + text.items[line.units.end - 1].advance;
+                    assert!(end <= 5.5 + EPS, "{run} {line:?}");
+                }
+            }
+        }
     }
 }

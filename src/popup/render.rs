@@ -1287,7 +1287,7 @@ impl<'a> Painter<'a> {
             let inside = || &group[1..group.len() - 1];
 
             match &commands[k] {
-                Command::PushClip { rect, radii } => {
+                Command::PushClip { rect, radii, .. } => {
                     self.draw_clipped(*rect, *radii, inside(), culls)
                 }
                 Command::PushLayer(layer) => {

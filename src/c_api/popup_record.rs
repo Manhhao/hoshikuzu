@@ -89,12 +89,23 @@ pub(super) fn record<'a>(
                 out.image_files.push((dictionary, path));
                 result
             }
-            Primitive::PushClip { rect, radii } => HoshikuzuPopupCommand {
-                kind: HoshikuzuPopupCommandKind::PushClip,
-                rect: rect_out(rect),
+            Primitive::PushClip {
+                rect,
                 radii,
-                ..HoshikuzuPopupCommand::default()
-            },
+                scroll,
+            } => {
+                let mut clip = HoshikuzuPopupCommand {
+                    kind: HoshikuzuPopupCommandKind::PushClip,
+                    rect: rect_out(rect),
+                    radii,
+                    ..HoshikuzuPopupCommand::default()
+                };
+                if let Some(scroll) = scroll {
+                    clip.scroll_offset = scroll.offset;
+                    clip.max_scroll_offset = scroll.max_offset;
+                }
+                clip
+            }
             Primitive::PopClip => HoshikuzuPopupCommand {
                 kind: HoshikuzuPopupCommandKind::PopClip,
                 ..HoshikuzuPopupCommand::default()
