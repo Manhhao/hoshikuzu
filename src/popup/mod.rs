@@ -50,7 +50,6 @@ pub const E_INK_CSS: &str = include_str!("eink.css");
 pub struct PopupDefaults {
     pub family: String,
     pub kanji_family: String,
-    pub size: f32,
     pub dark: bool,
     pub compact_glossaries: bool,
 }
@@ -929,7 +928,6 @@ mod tests {
         PopupDefaults {
             family: "\"Hiragino Sans\", \"Hiragino Kaku Gothic ProN\", Arial, \"Noto Sans JP\", \"Noto Sans CJK JP\", \"Meiryo\", sans-serif".into(),
             kanji_family: String::new(),
-            size: 14.0,
             dark: false,
             compact_glossaries: true,
         }

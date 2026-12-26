@@ -241,7 +241,6 @@ pub unsafe extern "C" fn hoshikuzu_popup_new(
     scale: f32,
     family: *const c_char,
     kanji_family: *const c_char,
-    size: f32,
     dark: bool,
     compact_glossaries: bool,
     read: HoshikuzuReadFile,
@@ -249,7 +248,6 @@ pub unsafe extern "C" fn hoshikuzu_popup_new(
     let defaults = PopupDefaults {
         family: unsafe { text_in(family) }.unwrap().into(),
         kanji_family: unsafe { text_in(kanji_family) }.unwrap_or_default().into(),
-        size,
         dark,
         compact_glossaries,
     };
