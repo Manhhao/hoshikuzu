@@ -19,6 +19,12 @@ const VOID_ELEMENTS: &[&str] = &[
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
     "wbr",
 ];
+const GLOSSARY_OPEN: &str = "<div style=\"text-align: left;\" class=\"yomitan-glossary\"><ol>";
+const GLOSSARY_CLOSE: &str = "</ol></div>";
+
+pub(super) fn wrap_glossary(list: &str) -> String {
+    format!("{GLOSSARY_OPEN}{list}{GLOSSARY_CLOSE}")
+}
 const COMPACT_GLOSSARIES: &str = r#"ul[data-sc-content="glossary"] > li:not(:first-child)::before {
   white-space: pre-wrap;
   content: ' | ';
@@ -198,18 +204,34 @@ fn serialize(dom: &Dom, id: usize, out: &mut String) {
     }
 }
 
-fn collect_paths(value: &Value, out: &mut Vec<String>) {
-    match value {
-        Value::Object(object) => {
-            for (key, value) in object {
-                match value {
-                    Value::String(path) if key == "path" => out.push(path.clone()),
-                    _ => collect_paths(value, out),
-                }
-            }
+pub(super) struct CardMedia {
+    enabled: bool,
+    files: Vec<DictionaryMedia>,
+}
+
+impl CardMedia {
+    pub(super) fn filename(&mut self, dictionary: &str, path: &str) -> Option<String> {
+        if !self.enabled {
+            return None;
         }
-        Value::Array(items) => items.iter().for_each(|v| collect_paths(v, out)),
-        _ => {}
+        if let Some(file) = self
+            .files
+            .iter()
+            .find(|file| file.dictionary == dictionary && file.path == path)
+        {
+            return Some(file.filename.clone());
+        }
+        let filename = format!(
+            "hoshi_dict_{}.{}",
+            self.files.len(),
+            path.rsplit('.').next().unwrap()
+        );
+        self.files.push(DictionaryMedia {
+            dictionary: dictionary.to_owned(),
+            path: path.to_owned(),
+            filename: filename.clone(),
+        });
+        Some(filename)
     }
 }
 
@@ -241,38 +263,22 @@ impl<'a> Mining<'a> {
         }
     }
 
-    pub fn glossary_fields(
+    fn glossary_items<'b>(
         &self,
-        glossaries: &[GlossaryEntry],
-    ) -> (String, Vec<(String, String)>, Vec<DictionaryMedia>) {
-        let definitions: Vec<(&str, Value)> = glossaries
+        glossaries: &'b [GlossaryEntry],
+    ) -> (Vec<&'b str>, Vec<(&'b str, String)>, Vec<DictionaryMedia>) {
+        let mut media = CardMedia {
+            enabled: self.collects_media,
+            files: Vec::new(),
+        };
+        let definitions: Vec<(&str, String)> = glossaries
             .iter()
             .map(|glossary| {
-                (
-                    glossary.dictionary.as_str(),
-                    serde_json::from_str(&glossary.content).unwrap(),
-                )
+                let dictionary = glossary.dictionary.as_str();
+                let content = serde_json::from_str(&glossary.content).unwrap();
+                (dictionary, self.glossary(dictionary, &content, &mut media))
             })
             .collect();
-        let mut media = Vec::new();
-        for (dictionary, content) in definitions.iter().filter(|_| self.collects_media) {
-            let mut found = Vec::new();
-            collect_paths(content, &mut found);
-
-            for path in unique(found.iter().map(String::as_str)) {
-                let filename = format!(
-                    "hoshi_dict_{}.{}",
-                    media.len(),
-                    path.rsplit('.').next().unwrap()
-                );
-                media.push(DictionaryMedia {
-                    dictionary: dictionary.to_string(),
-                    path: path.to_string(),
-                    filename,
-                });
-            }
-        }
-
         let names = unique(definitions.iter().map(|definition| definition.0));
         let styles: Vec<String> = names.iter().map(|name| self.scoped_css(name)).collect();
         let items: Vec<(&str, String)> = definitions
@@ -280,9 +286,8 @@ impl<'a> Mining<'a> {
             .zip(glossary_labels(glossaries))
             .map(|((dictionary, content), label)| {
                 let mut html = format!(
-                    "<li data-dictionary=\"{}\">{label}{}</li>",
-                    escape_expression(dictionary),
-                    self.glossary(dictionary, content, &media)
+                    "<li data-dictionary=\"{}\">{label}{content}</li>",
+                    escape_expression(dictionary)
                 );
                 let style = &styles[names.iter().position(|name| name == dictionary).unwrap()];
                 if !style.is_empty() {
@@ -291,33 +296,59 @@ impl<'a> Mining<'a> {
                 (*dictionary, html)
             })
             .collect();
-        let wrap = |only: Option<&str>| {
-            let list: String = items
-                .iter()
-                .filter(|(dictionary, _)| only.is_none_or(|only| only == *dictionary))
-                .map(|(_, html)| html.as_str())
-                .collect();
-            format!(
-                "<div style=\"text-align: left;\" class=\"yomitan-glossary\"><ol>{list}</ol></div>"
-            )
-        };
 
-        (
-            wrap(None),
-            names
-                .iter()
-                .map(|name| (name.to_string(), wrap(Some(name))))
-                .collect(),
-            media,
-        )
+        (names, items, media.files)
     }
 
-    fn glossary(&self, dictionary: &str, content: &Value, media: &[DictionaryMedia]) -> String {
+    #[cfg(feature = "anki")]
+    pub(super) fn glossary_groups(
+        &self,
+        glossaries: &[GlossaryEntry],
+    ) -> (Vec<(String, String)>, Vec<DictionaryMedia>) {
+        let (names, items, media) = self.glossary_items(glossaries);
+        let groups = names
+            .iter()
+            .map(|name| {
+                let list: String = items
+                    .iter()
+                    .filter(|(dictionary, _)| dictionary == name)
+                    .map(|(_, html)| html.as_str())
+                    .collect();
+                (name.to_string(), list)
+            })
+            .collect();
+
+        (groups, media)
+    }
+
+    pub fn glossary_fields(
+        &self,
+        glossaries: &[GlossaryEntry],
+    ) -> (String, Vec<(String, String)>, Vec<DictionaryMedia>) {
+        let (names, items, media) = self.glossary_items(glossaries);
+        let all: String = items.iter().map(|(_, html)| html.as_str()).collect();
+        let single = names
+            .iter()
+            .map(|name| {
+                let list: String = items
+                    .iter()
+                    .filter(|(dictionary, _)| dictionary == name)
+                    .map(|(_, html)| html.as_str())
+                    .collect();
+                (name.to_string(), wrap_glossary(&list))
+            })
+            .collect();
+
+        (wrap_glossary(&all), single, media)
+    }
+
+    fn glossary(&self, dictionary: &str, content: &Value, media: &mut CardMedia) -> String {
         let items: Vec<String> = content
             .as_array()
             .unwrap()
             .iter()
             .map(|entry| self.format_glossary(dictionary, entry, media))
+            .filter(|item| !item.is_empty())
             .collect();
 
         if items.len() <= 1 {
@@ -335,12 +366,7 @@ impl<'a> Mining<'a> {
         }
     }
 
-    fn format_glossary(
-        &self,
-        dictionary: &str,
-        entry: &Value,
-        media: &[DictionaryMedia],
-    ) -> String {
+    fn format_glossary(&self, dictionary: &str, entry: &Value, media: &mut CardMedia) -> String {
         let escape_text = |text: &str| {
             text.replace('<', "&lt;")
                 .replace('>', "&gt;")
@@ -420,7 +446,7 @@ impl<'a> Mining<'a> {
                 let target = DomElement::new(node);
                 let mut css: String = RULES
                     .iter()
-                    .filter(|(list, _)| matches_selector_list(list, &target, &mut context))
+                    .filter(|(list, _)| matches_selector_list(list, target, &mut context))
                     .map(|(_, css)| css.as_str())
                     .collect();
                 css.push_str(&inline_style(element.attribute("style").unwrap_or("")));

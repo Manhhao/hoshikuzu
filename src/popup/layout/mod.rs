@@ -788,7 +788,7 @@ impl<'a> BoxTree<'a> {
         self.add_pseudo_box(block, node, PseudoElement::Before, out, run, positioned);
 
         let mut next = self.document.dom.nodes[node].first_child;
-        while let Some(child) = next {
+        while let Some(child) = next.filter(|&child| Some(child) != self.document.layout_end) {
             next = self.document.dom.nodes[child].next_sibling;
             let Some(style) = self.style(child) else {
                 if matches!(self.document.dom.nodes[child].kind, Kind::Text(_)) {
@@ -1679,7 +1679,7 @@ impl LayoutPartialTree for BoxTree<'_> {
         }
     }
 
-    fn resolve_calc_value(&self, val: *const (), basis: f32) -> f32 {
+    fn resolve_calc_value(&self, val: taffy::CalcHandle, basis: f32) -> f32 {
         resolve_calc_value(val, basis)
     }
 
@@ -1714,7 +1714,7 @@ impl LayoutContainingBlock for BoxTree<'_> {
 }
 
 impl CacheTree for BoxTree<'_> {
-    fn cache_get(&mut self, node: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
+    fn cache_get(&self, node: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
         self.items[usize::from(node)].cache.get(input)
     }
 

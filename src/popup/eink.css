@@ -1,0 +1,59 @@
+a,
+.dict-label,
+.glossary-group > summary::before {
+    color: var(--text-color);
+    opacity: 1;
+}
+
+hr {
+    border-top: 1px solid var(--text-color);
+}
+
+.glossary-group {
+    padding: calc(2px * var(--popup-scale)) 0;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.glossary-content {
+    padding: 0;
+}
+
+.deinflection-tag,
+.expr-tag,
+.glossary-group > div[data-dictionary] .glossary-tag,
+.pitch-dict-label {
+    color: var(--text-color);
+    background-color: transparent;
+    border: 1px solid var(--text-color);
+    border-radius: 0;
+}
+
+.pitch-dict-label {
+    display: inline-block;
+    line-height: 1;
+    padding: calc(3px * var(--popup-scale)) calc(6px * var(--popup-scale));
+}
+
+.frequency-group {
+    border: 1px solid var(--text-color);
+    border-radius: 0;
+}
+
+.frequency-dict-label {
+    color: var(--text-color);
+    background-color: transparent;
+    border-right: 1px solid var(--text-color);
+}
+
+.gloss-sc-thead,
+.gloss-sc-tfoot,
+.gloss-sc-th {
+    background-color: transparent;
+}
+
+.gloss-sc-th,
+.gloss-sc-td {
+    border-color: var(--text-color);
+}

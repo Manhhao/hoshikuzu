@@ -15,6 +15,7 @@ pub struct PopupDocument {
     pub(super) styles: Vec<Option<Styled>>,
     pub(super) container_sizes: FxHashMap<usize, (f32, f32)>,
     pub(super) asks_containers: bool,
+    pub(super) layout_end: Option<usize>,
 }
 
 pub enum PopupAction {
@@ -24,6 +25,13 @@ pub enum PopupAction {
     Link(PopupLink),
     Text(TextHit),
     None,
+}
+
+pub struct MiningButton {
+    pub duplicate: bool,
+    pub failed: bool,
+    pub enabled: bool,
+    pub show_note: bool,
 }
 
 pub struct PopupEntry {
@@ -41,6 +49,24 @@ impl PopupEntry {
         width: f32,
     ) -> Self {
         Self::new(popup, shaper, popup.styled_entry(result, index, width))
+    }
+
+    pub fn open_first_dictionary(
+        popup: &Popup,
+        shaper: &mut Shaper,
+        result: &LookupResult,
+        index: usize,
+        width: f32,
+    ) -> Self {
+        let mut document = popup.styled_entry(result, index, width);
+        document.layout_end = document.after_first_open_dictionary();
+        Self::new(popup, shaper, document)
+    }
+
+    pub fn lay_out_rest(&mut self, popup: &Popup, shaper: &mut Shaper) -> bool {
+        self.update(popup, shaper, |document, _| {
+            document.layout_end.take().is_some()
+        })
     }
 
     pub fn open_kanji(
@@ -109,6 +135,7 @@ impl PopupEntry {
 
     pub fn toggle(&mut self, popup: &Popup, shaper: &mut Shaper, elements: &[usize]) {
         self.update(popup, shaper, |document, popup| {
+            document.layout_end = None;
             for &element in elements {
                 document.toggle(popup, element);
             }
@@ -166,6 +193,10 @@ impl PopupEntry {
                     .unwrap_or_default()
                     .into(),
             )
+        } else if let Some(image) = document.closest_with_class(element, "gloss-image-link")
+            && document.is_collapsed_image(image)
+        {
+            PopupAction::Toggle(image)
         } else if let Some(link) = self.link(element) {
             PopupAction::Link(link)
         } else if let Some(text) = hit.text
@@ -211,12 +242,37 @@ impl PopupEntry {
         };
         let previous = self.selected_summary();
         let select = previous != Some(label) && self.dictionary(label).is_some();
+        self.select_summary(popup, shaper, previous, select.then_some(label))
+    }
 
+    pub fn set_selected_dictionary(
+        &mut self,
+        popup: &Popup,
+        shaper: &mut Shaper,
+        name: Option<&str>,
+    ) -> bool {
+        let label = name.and_then(|name| {
+            (0..self.document.dom.nodes.len())
+                .find(|&id| self.document.tag(id) == "summary" && self.dictionary(id) == Some(name))
+        });
+        self.select_summary(popup, shaper, self.selected_summary(), label)
+    }
+
+    fn select_summary(
+        &mut self,
+        popup: &Popup,
+        shaper: &mut Shaper,
+        previous: Option<usize>,
+        label: Option<usize>,
+    ) -> bool {
+        if label == previous {
+            return false;
+        }
         self.update(popup, shaper, |document, popup| {
             if let Some(previous) = previous {
                 document.set_class(popup, previous, "selected", false);
             }
-            if select {
+            if let Some(label) = label {
                 document.set_class(popup, label, "selected", true);
             }
             true
@@ -245,6 +301,50 @@ impl PopupEntry {
 
     pub fn is_selectable_at(&self, x: f32, y: f32) -> bool {
         self.layout.is_selectable_at(&self.document, x, y)
+    }
+
+    pub fn set_mining_buttons(
+        &mut self,
+        popup: &Popup,
+        shaper: &mut Shaper,
+        buttons: &[MiningButton],
+    ) -> bool {
+        self.update(popup, shaper, |document, popup| {
+            let slots: Vec<_> = document
+                .elements_with_class("button-slot")
+                .filter_map(|id| {
+                    let index: usize = document.attribute(id, "data-slot-index")?.parse().ok()?;
+                    let note = document.attribute(id, "data-kind")? == "note";
+                    Some((id, note, buttons.get(index)?))
+                })
+                .collect();
+
+            let mut changed = false;
+            for (id, note, button) in slots {
+                let mut set = |name, value| {
+                    if document.attribute(id, name) != value {
+                        changed |= document.set_attribute(popup, id, name, value) || note;
+                    }
+                };
+                if note {
+                    set("hidden", (!button.show_note).then_some(""));
+                } else {
+                    let state = if button.failed {
+                        "error"
+                    } else if button.duplicate {
+                        "duplicate"
+                    } else {
+                        "default"
+                    };
+                    set("data-state", Some(state));
+                    set(
+                        "data-enabled",
+                        Some(if button.enabled { "true" } else { "false" }),
+                    );
+                }
+            }
+            changed
+        })
     }
 
     pub fn button_slots(&self) -> Vec<ButtonSlot> {

@@ -1135,6 +1135,16 @@ summary,
     display: inline;
 }
 
+:root[data-glossary-layout-mode] .gloss-image-link[data-expanded=true] .gloss-image-container {
+    display: inline-block;
+    position: relative;
+    top: auto;
+    bottom: auto;
+}
+:root[data-glossary-layout-mode] .gloss-image-link[data-expanded=true] .gloss-image-link-text {
+    display: none;
+}
+
 /* Icons */
 .icon {
     --icon-image: none;

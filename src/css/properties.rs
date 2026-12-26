@@ -199,6 +199,7 @@ properties! {
         "overflow-y" OverflowY overflow_y: Overflow = Overflow::parse, Overflow::Visible;
         "vertical-align" VerticalAlign vertical_align: VerticalAlign = VerticalAlign::parse, VerticalAlign::Baseline;
         "break-inside" BreakInside break_inside: BreakInside = BreakInside::parse, BreakInside::Auto;
+        "break-before" BreakBefore break_before: BreakAfter = BreakAfter::parse, BreakAfter::Auto;
         "break-after" BreakAfter break_after: BreakAfter = BreakAfter::parse, BreakAfter::Auto;
         "container-type" ContainerType container_type: ContainerType = ContainerType::parse, ContainerType::Normal;
         "container-name" ContainerName container_name: Arc<[String]> = parse_container_name, Arc::new([]);
@@ -553,6 +554,7 @@ pub fn alias(name: &str) -> Option<Property> {
         "-webkit-user-select" => UserSelect,
         "-webkit-text-emphasis-style" => TextEmphasisStyle,
         "page-break-inside" | "column-break-inside" => BreakInside,
+        "page-break-before" | "column-break-before" => BreakBefore,
         "page-break-after" | "column-break-after" => BreakAfter,
         "-webkit-line-box-contain" => LineBoxContain,
         "text-combine" | "text-combine-horizontal" => TextCombineUpright,

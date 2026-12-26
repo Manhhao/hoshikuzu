@@ -20,6 +20,14 @@ use crate::tree::Tree;
 
 const BLUR_DOWNSCALE: f32 = 6.0;
 
+pub struct IllustrationLocation {
+    pub image: u32,
+    pub path: String,
+    pub counted: usize,
+    pub page: usize,
+    pub scroll: f32,
+}
+
 pub struct LaidSpineItem {
     spine_index: usize,
     tree: Tree,
@@ -216,6 +224,14 @@ impl LaidSpineItem {
         }
     }
 
+    fn replace_layout(&mut self, item: Self) {
+        self.tree = item.tree;
+        self.counts = item.counts;
+        self.layout = item.layout;
+        self.index = item.index;
+        self.stale = false;
+    }
+
     pub fn spine_index(&self) -> usize {
         self.spine_index
     }
@@ -391,6 +407,9 @@ impl Reader {
             neighbors: Vec::new(),
         };
         reader.align_to_spread();
+        if reader.settings.continuous_mode {
+            reader.fill_neighbors();
+        }
 
         Ok(reader)
     }
@@ -470,12 +489,7 @@ impl Reader {
         self.block_size() - self.laid_spine_item.layout.origin - end_inset
     }
 
-    #[cfg(feature = "tools")]
     pub fn laid_spine_item_in(&self, spine: usize) -> Option<&LaidSpineItem> {
-        self.find_laid_spine_item(spine)
-    }
-
-    fn find_laid_spine_item(&self, spine: usize) -> Option<&LaidSpineItem> {
         if spine == self.spine_index {
             Some(&self.laid_spine_item)
         } else {
@@ -495,19 +509,8 @@ impl Reader {
         {
             Some(k) if self.neighbors[k].stale => {
                 let previous = std::mem::take(&mut self.neighbors[k].layout.paragraphs);
-                let LaidSpineItem {
-                    tree,
-                    layout,
-                    index,
-                    ..
-                } = self.lay_out_with(spine_index, previous);
-                let laid_spine_item = &mut self.neighbors[k];
-                (
-                    laid_spine_item.tree,
-                    laid_spine_item.layout,
-                    laid_spine_item.index,
-                    laid_spine_item.stale,
-                ) = (tree, layout, index, false);
+                let item = self.lay_out_with(spine_index, previous);
+                self.neighbors[k].replace_layout(item);
             }
             Some(_) => {}
             None => {
@@ -536,7 +539,7 @@ impl Reader {
             && spine < self.spine.len()
         {
             self.lay_out_neighbor(spine);
-            end += self.find_laid_spine_item(spine).unwrap().layout.extent;
+            end += self.laid_spine_item_in(spine).unwrap().layout.extent;
             spine += 1;
         }
 
@@ -559,7 +562,7 @@ impl Reader {
             .iter()
             .map(|(laid_spine_item, _)| laid_spine_item.layout.extent)
             .sum();
-        while let (true, Some(laid_spine_item)) = (end < reach, self.find_laid_spine_item(spine)) {
+        while let (true, Some(laid_spine_item)) = (end < reach, self.laid_spine_item_in(spine)) {
             end += laid_spine_item.layout.extent;
             spine += 1;
         }
@@ -620,7 +623,7 @@ impl Reader {
         let mut end = self.laid_spine_item.layout.extent;
         while let (true, Some(laid_spine_item)) = (
             self.settings.continuous_mode && end < self.scroll_offset + self.inner_block_size(),
-            self.find_laid_spine_item(self.spine_index + spine_items.len()),
+            self.laid_spine_item_in(self.spine_index + spine_items.len()),
         ) {
             spine_items.push((laid_spine_item, end));
             end += laid_spine_item.layout.extent;
@@ -725,18 +728,8 @@ impl Reader {
         self.engine.lock().unwrap().book.restyle(&self.settings);
 
         let previous = std::mem::take(&mut self.laid_spine_item.layout.paragraphs);
-        let LaidSpineItem {
-            tree,
-            layout,
-            index,
-            ..
-        } = self.lay_out_with(self.spine_index, previous);
-
-        (
-            self.laid_spine_item.tree,
-            self.laid_spine_item.layout,
-            self.laid_spine_item.index,
-        ) = (tree, layout, index);
+        let item = self.lay_out_with(self.spine_index, previous);
+        self.laid_spine_item.replace_layout(item);
         self.page = self.laid_spine_item.index.page_of(self.position);
         self.align_to_spread();
 
@@ -794,7 +787,7 @@ impl Reader {
         let near = [self.next_ahead(), self.spine_index.wrapping_sub(1)];
         let Some(&spine) = near
             .iter()
-            .find(|&&k| k < self.spine.len() && self.find_laid_spine_item(k).is_none())
+            .find(|&&k| k < self.spine.len() && self.laid_spine_item_in(k).is_none())
         else {
             return false;
         };
@@ -1064,7 +1057,7 @@ impl Reader {
     pub fn lay_out_neighbors_in_background(&mut self) {
         let wanted = [self.next_ahead(), self.spine_index.wrapping_sub(1)];
         for spine_index in wanted {
-            let laid = self.find_laid_spine_item(spine_index).is_some();
+            let laid = self.laid_spine_item_in(spine_index).is_some();
             let pending = self
                 .layout_thread
                 .as_ref()
@@ -1139,50 +1132,115 @@ impl Reader {
         self.neighbors.push(laid_spine_item);
     }
 
-    pub fn page_of_image(&self, image: u32) -> Option<usize> {
-        let layout = &self.laid_spine_item.layout;
-
-        layout
-            .flow
-            .pictures
-            .iter()
-            .find(|picture| picture.image == image && self.is_illustration(image))
-            .map(|picture| layout.page_of_picture(picture, &self.settings))
-    }
-
-    pub fn scroll_offset_of_image(&self, image: u32) -> Option<f32> {
-        let picture = self
-            .laid_spine_item
-            .pictures()
-            .iter()
-            .find(|picture| picture.image == image && self.is_illustration(image))?;
+    fn picture_scroll(&self, item: &LaidSpineItem, picture: &LaidPicture) -> f32 {
         let start = if self.settings.vertical_writing {
             self.size.0 - picture.x - picture.width
         } else {
             picture.y
         };
-
-        Some(start - self.laid_spine_item.layout.origin)
+        start - item.layout.origin
     }
 
-    fn is_illustration(&self, image: u32) -> bool {
-        self.laid_spine_item
-            .tree
-            .illustrations()
-            .any(|illustration| illustration == image)
+    fn illustration_locations<'a>(
+        &'a self,
+        item: &'a LaidSpineItem,
+    ) -> impl Iterator<Item = IllustrationLocation> + 'a {
+        item.pictures().iter().filter_map(|picture| {
+            let image = item.tree.image(picture.image)?;
+            if image.is_inline() {
+                return None;
+            }
+            Some(IllustrationLocation {
+                image: picture.image,
+                path: image.path.clone(),
+                counted: item.counts.count_before(image.offset),
+                page: item.layout.page_of_picture(picture, &self.settings),
+                scroll: self.picture_scroll(item, picture),
+            })
+        })
+    }
+
+    pub fn illustrations_in(&self, spine: usize) -> Vec<IllustrationLocation> {
+        match self.laid_spine_item_in(spine) {
+            Some(item) => self.illustration_locations(item).collect(),
+            None => {
+                let item = self.lay_out_with(spine, Vec::new());
+                self.illustration_locations(&item).collect()
+            }
+        }
+    }
+
+    fn illustration_position(&self, item: &LaidSpineItem, image: u32) -> Option<(usize, f32)> {
+        if item.tree.image(image)?.is_inline() {
+            return None;
+        }
+        let picture = item
+            .pictures()
+            .iter()
+            .find(|picture| picture.image == image)?;
+        Some((
+            item.layout.page_of_picture(picture, &self.settings),
+            self.picture_scroll(item, picture),
+        ))
+    }
+
+    pub fn page_of_image(&self, image: u32) -> Option<usize> {
+        Some(self.illustration_position(&self.laid_spine_item, image)?.0)
+    }
+
+    pub fn scroll_offset_of_image(&self, image: u32) -> Option<f32> {
+        Some(self.illustration_position(&self.laid_spine_item, image)?.1)
+    }
+
+    pub fn show_image(&mut self, spine: usize, image: u32) -> bool {
+        if spine >= self.spine.len() {
+            return false;
+        }
+        if spine != self.spine_index {
+            self.wait_for_layout(spine);
+        }
+
+        let (page, scroll) = match self.laid_spine_item_in(spine) {
+            Some(item) => match self.illustration_position(item, image) {
+                Some(position) => position,
+                None => return false,
+            },
+            None => {
+                let item = self.lay_out_spine_item(spine);
+                let Some(position) = self.illustration_position(&item, image) else {
+                    return false;
+                };
+                self.adopt(item);
+                position
+            }
+        };
+
+        if self.settings.continuous_mode {
+            if spine != self.spine_index {
+                self.enter_spine_item(spine);
+            }
+            self.scroll_to(scroll.max(0.0));
+        } else {
+            self.go_to_page(spine, Some(page));
+        }
+        true
+    }
+
+    fn with_image_tree<T>(
+        &self,
+        spine: usize,
+        read: impl FnOnce(&mut Book, &Tree) -> Option<T>,
+    ) -> Option<T> {
+        let Engine { book, shaper } = &mut *self.engine.lock().unwrap();
+        if let Some(item) = self.laid_spine_item_in(spine) {
+            return read(book, &item.tree);
+        }
+        let item = book.load_spine_item(spine, shaper.fonts_mut())?;
+        read(book, &item.tree)
     }
 
     pub fn image_bytes(&mut self, spine: usize, image: u32) -> Option<Vec<u8>> {
-        let laid_spine_item = self
-            .neighbors
-            .iter()
-            .find(|laid_spine_item| laid_spine_item.spine_index == spine)
-            .unwrap_or(&self.laid_spine_item);
-        self.engine
-            .lock()
-            .unwrap()
-            .book
-            .image_bytes(&laid_spine_item.tree, image)
+        self.with_image_tree(spine, |book, tree| book.image_bytes(tree, image))
     }
 
     pub fn decoded_image(
@@ -1191,26 +1249,15 @@ impl Reader {
         image: u32,
         grey: bool,
     ) -> Option<image::DynamicImage> {
-        let laid_spine_item = self
-            .neighbors
-            .iter()
-            .find(|laid_spine_item| laid_spine_item.spine_index == spine)
-            .unwrap_or(&self.laid_spine_item);
-        self.engine
-            .lock()
-            .unwrap()
-            .book
-            .decoded_image(&laid_spine_item.tree, image, grey)
+        self.with_image_tree(spine, |book, tree| book.decoded_image(tree, image, grey))
     }
 
     pub fn blurred_image(&mut self, spine: usize, image: u32) -> Option<&image::RgbaImage> {
         let engine = self.engine.clone();
-        let laid_spine_item = self
-            .neighbors
-            .iter_mut()
-            .find(|laid_spine_item| laid_spine_item.spine_index == spine)
-            .unwrap_or(&mut self.laid_spine_item);
-        laid_spine_item.blurred_image(&mut engine.lock().unwrap().book, image)
+        let item = self
+            .laid_spine_items_mut()
+            .find(|item| item.spine_index == spine && !item.stale)?;
+        item.blurred_image(&mut engine.lock().unwrap().book, image)
     }
 
     pub fn lay_out_document(

@@ -1,16 +1,17 @@
 pub mod book_css;
 pub mod chapter_text;
 pub mod count;
+mod embedded;
 pub mod epub;
+mod fonts;
 pub mod image_size;
 pub mod reader;
 pub mod search;
 
-use std::borrow::Cow;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Cursor};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use roxmltree::{Document, Node, ParsingOptions};
 use rustc_hash::FxHashMap;
@@ -24,95 +25,15 @@ use crate::css::cascade::Rules;
 use crate::css::dom::Dom;
 use crate::font::Fonts;
 use crate::layout;
+use crate::pictures;
 use crate::settings::{self, Settings};
 use crate::stats::{Stage, Stats, Unsupported};
 use crate::style::{Style, StyleCache};
-use crate::tree::{self, Tree};
+use crate::tree::{self, Tree, TreeImage};
 use count::Counts;
 use image_size::read_image_size;
 
-const ENTITIES: &[(&str, char)] = &[
-    ("nbsp", '\u{a0}'),
-    ("copy", '©'),
-    ("reg", '®'),
-    ("trade", '™'),
-    ("hellip", '…'),
-    ("mdash", '—'),
-    ("ndash", '–'),
-    ("lsquo", '‘'),
-    ("rsquo", '’'),
-    ("ldquo", '“'),
-    ("rdquo", '”'),
-    ("laquo", '«'),
-    ("raquo", '»'),
-    ("middot", '·'),
-    ("bull", '•'),
-    ("times", '×'),
-    ("divide", '÷'),
-    ("yen", '¥'),
-    ("deg", '°'),
-    ("plusmn", '±'),
-    ("sect", '§'),
-    ("para", '¶'),
-    ("emsp", '\u{2003}'),
-    ("ensp", '\u{2002}'),
-    ("thinsp", '\u{2009}'),
-    ("zwj", '\u{200d}'),
-    ("zwnj", '\u{200c}'),
-    ("shy", '\u{ad}'),
-    ("hearts", '♥'),
-    ("larr", '←'),
-    ("rarr", '→'),
-    ("uarr", '↑'),
-    ("darr", '↓'),
-    ("eacute", 'é'),
-    ("egrave", 'è'),
-    ("aacute", 'á'),
-    ("agrave", 'à'),
-    ("ouml", 'ö'),
-    ("uuml", 'ü'),
-    ("auml", 'ä'),
-    ("szlig", 'ß'),
-    ("ccedil", 'ç'),
-    ("ntilde", 'ñ'),
-];
-
-pub fn replace_entities(text: &str) -> Cow<'_, str> {
-    if !text.contains('&') {
-        return Cow::Borrowed(text);
-    }
-
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find('&') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at + 1..];
-
-        let end = rest
-            .bytes()
-            .position(|byte| !(byte.is_ascii_alphanumeric() || byte == b'#'))
-            .unwrap_or(rest.len());
-        let name = &rest[..end];
-        let is_closed = rest[end..].starts_with(';') && !name.is_empty();
-
-        if is_closed
-            && (name.starts_with('#') || matches!(name, "amp" | "lt" | "gt" | "quot" | "apos"))
-        {
-            out.push('&');
-        } else if let (true, Some((_, ch))) =
-            (is_closed, ENTITIES.iter().find(|(known, _)| *known == name))
-        {
-            out.push(*ch);
-            rest = &rest[end + 1..];
-        } else {
-            out.push_str("&amp;");
-        }
-    }
-
-    out.push_str(rest);
-
-    Cow::Owned(out)
-}
+pub use chapter_text::replace_entities;
 
 enum Source {
     Epub(Box<epub::Epub>),
@@ -122,6 +43,7 @@ enum Source {
 pub struct Store {
     source: Source,
     image_sizes: FxHashMap<String, Option<(u32, u32)>>,
+    fonts: fonts::FontFiles,
 }
 
 impl Store {
@@ -129,6 +51,7 @@ impl Store {
         Store {
             source: Source::Files,
             image_sizes: FxHashMap::default(),
+            fonts: Default::default(),
         }
     }
 
@@ -164,6 +87,7 @@ impl tree::Resources for Store {
 }
 
 struct BookSheet {
+    path: Option<Box<str>>,
     sheet: Arc<css::sheet::Sheet>,
     has_size_limit: bool,
     #[cfg(feature = "tools")]
@@ -178,6 +102,7 @@ impl BookSheet {
         };
         let imports = sheet.imports.clone();
         let sheet = BookSheet {
+            path: None,
             sheet: Arc::new(sheet),
             has_size_limit,
             #[cfg(feature = "tools")]
@@ -230,7 +155,8 @@ impl Sheets {
 
         let mut sheets = Vec::new();
         if let (Some(text), true) = (store.text(path), depth < 8) {
-            let (sheet, imports) = BookSheet::new(&text, Some(&self.limits));
+            let (mut sheet, imports) = BookSheet::new(&text, Some(&self.limits));
+            sheet.path = Some(path.into());
             for import in &imports {
                 sheets.extend(self.load_file(store, &tree::resolve(path, import), depth + 1));
             }
@@ -286,7 +212,7 @@ impl Sheets {
         }
     }
 
-    fn rules_for(&mut self, key: &str, sheets: &[Arc<BookSheet>], fonts: &mut Fonts) -> Arc<Rules> {
+    fn rules_for(&mut self, key: &str, sheets: &[Arc<BookSheet>]) -> Arc<Rules> {
         if let Some(index) = self.rules.iter().position(|set| set.key == key) {
             let set = self.rules.remove(index);
             let rules = set.rules.clone();
@@ -296,9 +222,6 @@ impl Sheets {
         }
 
         let author: Vec<&Arc<BookSheet>> = sheets.iter().chain(&self.extra).collect();
-        for (family, locals) in author.iter().flat_map(|sheet| &sheet.sheet.font_faces) {
-            fonts.add_alias(family, locals);
-        }
         let all = [(css::sheet::Origin::UserAgent, self.ua.clone())]
             .into_iter()
             .chain(
@@ -335,6 +258,7 @@ pub struct Book {
     pub store: Store,
     sheets: Sheets,
     split_paragraphs: Option<(usize, bool)>,
+    picture_side: u32,
     last_text: (usize, String),
     pub spine: Vec<String>,
     pub toc: Vec<(String, usize, Option<String>)>,
@@ -396,6 +320,7 @@ impl Book {
         let store = Store {
             source: Source::Epub(Box::new(book)),
             image_sizes: FxHashMap::default(),
+            fonts: Default::default(),
         };
 
         Book::new(store, spine, toc, settings, extra)
@@ -417,6 +342,7 @@ impl Book {
             store,
             sheets,
             split_paragraphs,
+            picture_side: settings.picture_side(),
             last_text: (usize::MAX, String::new()),
             spine,
             toc,
@@ -467,13 +393,41 @@ impl Book {
             .retain(|_, sheets| sheets.iter().all(|sheet| !sheet.has_size_limit));
         sheets.rules.clear();
         sheets.device = settings.device();
+        self.picture_side = settings.picture_side();
         self.split_paragraphs = settings
             .is_paragraph_mode()
             .then_some((settings.sentences_per_paragraph, settings.split_dialogue));
     }
 
     pub fn image_bytes(&mut self, tree: &Tree, image: u32) -> Option<Vec<u8>> {
-        self.store.read(&tree.images[image as usize].path)
+        let image = tree.image(image)?;
+        let bytes = self.image_data(image)?;
+        if !crate::svg::svg_prefix(&bytes) {
+            return Some(bytes);
+        }
+
+        let mut png = Cursor::new(Vec::new());
+        self.decoded_svg(image, &bytes)?
+            .write_to(&mut png, image::ImageFormat::Png)
+            .ok()?;
+        Some(png.into_inner())
+    }
+
+    fn image_data(&mut self, image: &TreeImage) -> Option<Vec<u8>> {
+        match &image.embedded {
+            Some(data) => Some(data.to_vec()),
+            None => self.store.read(&image.path),
+        }
+    }
+
+    fn decoded_svg(&mut self, image: &TreeImage, bytes: &[u8]) -> Option<image::RgbaImage> {
+        let store = Mutex::new(&mut self.store);
+        crate::svg::decode(bytes, self.picture_side, |href| {
+            store
+                .lock()
+                .unwrap()
+                .read(&tree::resolve(&image.path, href))
+        })
     }
 
     pub fn decoded_image(
@@ -482,12 +436,21 @@ impl Book {
         image: u32,
         grey: bool,
     ) -> Option<image::DynamicImage> {
-        let bytes = self.image_bytes(tree, image)?;
-        if grey && let Some(pixels) = decode_grey_jpeg(&bytes) {
+        let image = tree.image(image)?;
+        let bytes = self.image_data(image)?;
+        if grey
+            && read_image_size(bytes.as_slice())
+                .is_some_and(|size| pictures::shrink_factor(size, self.picture_side) == 1)
+            && let Some(pixels) = decode_grey_jpeg(&bytes)
+        {
             return Some(image::DynamicImage::ImageLuma8(pixels));
         }
 
-        let pixels = image::load_from_memory(&bytes).ok()?.to_rgba8();
+        let pixels = if crate::svg::svg_prefix(&bytes) {
+            self.decoded_svg(image, &bytes)?
+        } else {
+            pictures::decode(&bytes, self.picture_side)?
+        };
         Some(image::DynamicImage::ImageRgba8(pixels))
     }
 
@@ -496,7 +459,7 @@ impl Book {
         spine_index: usize,
         fonts: &mut Fonts,
     ) -> Option<LoadedSpineItem> {
-        let path = self.spine[spine_index].clone();
+        let path = self.spine.get(spine_index)?.clone();
         let timer = Stats::start();
 
         if self.last_text.0 != spine_index {
@@ -552,7 +515,9 @@ impl Book {
         let (key, sheets) = self.sheets.find(&mut self.store, html, name);
         stats.stop(Stage::Sheets, part);
         let part = Stats::start();
-        let rules = self.sheets.rules_for(&key, &sheets, fonts);
+        let rules = self.sheets.rules_for(&key, &sheets);
+        let extra = self.sheets.extra.clone();
+        let families = fonts::DocumentFonts::new(name, sheets.iter().chain(&extra));
         stats.stop(Stage::Rules, part);
         stats.stop(Stage::Parse, timer);
 
@@ -567,6 +532,7 @@ impl Book {
             dom,
             &|node: roxmltree::Node| ids[node.id().get_usize()],
             &rules,
+            &families,
             fonts,
             &element_index,
             &mut stats,
@@ -589,6 +555,7 @@ impl Book {
         mut dom: Dom,
         dom_id: &dyn Fn(N) -> Option<usize>,
         rules: &Rules,
+        families: &fonts::DocumentFonts,
         fonts: &mut Fonts,
         element_index: &dyn Fn(N) -> u32,
         stats: &mut Stats,
@@ -599,9 +566,10 @@ impl Book {
         cascade.computes_pseudos = false;
         let mut styles = cascade.style_dom(&dom);
         let mut converted = StyleCache::default();
+        let mut resolve = |style: &mut Style| families.resolve(style, &mut self.store, fonts);
         let book_styles: Vec<Option<Arc<Style>>> = styles
             .iter()
-            .map(|styled| converted.convert(styled.as_ref()))
+            .map(|styled| converted.convert(styled.as_ref(), &mut resolve))
             .collect();
         let images: Vec<usize> = (0..dom.nodes.len())
             .filter(|&id| dom.tag(id) == "img")
@@ -621,7 +589,7 @@ impl Book {
         cascade.restyle(&dom, &mut styles, &changes);
         let illustration_styles: FxHashMap<usize, Option<Arc<Style>>> = images
             .into_iter()
-            .map(|id| (id, converted.convert(styles[id].as_ref())))
+            .map(|id| (id, converted.convert(styles[id].as_ref(), &mut resolve)))
             .collect();
         drop((cascade, styles, dom, converted));
         stats.stop(Stage::Styling, part);
@@ -710,10 +678,15 @@ impl<'a> tree::DocumentNode<'a> for Node<'a, '_> {
         Node::attribute(&self, name)
     }
 
-    fn local_attribute(self, name: &str) -> Option<&'a str> {
-        self.attributes()
-            .find(|attribute| attribute.name() == name)
-            .map(|attribute| attribute.value())
+    fn wrapped_image(self) -> Option<&'a str> {
+        embedded::wrapped_image(self)
+    }
+
+    fn embedded_image(self, href: Option<&str>) -> Option<tree::EmbeddedImage> {
+        match href {
+            Some(url) => embedded::data_image(url),
+            None => embedded::svg(self),
+        }
     }
 
     #[cfg(feature = "tools")]
@@ -786,6 +759,30 @@ fn add_attributes<'a>(dom: &mut Dom<'a>, id: usize, node: roxmltree::Node<'a, '_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracted_svg_keeps_inherited_element_and_attribute_namespaces() {
+        let html = r#"<body xmlns:s="http://www.w3.org/2000/svg" xmlns:l="http://www.w3.org/1999/xlink">
+            <s:svg viewBox="0 0 40 20" data-title="a > b"><s:image l:href="a.png"/><s:path d="M1 1L2 2"/></s:svg>
+        </body>"#;
+        let doc = Document::parse(html).unwrap();
+        let svg = embedded::svg(doc.root_element().first_element_child().unwrap()).unwrap();
+        let xml = Document::parse(std::str::from_utf8(&svg.bytes).unwrap()).unwrap();
+        let root = xml.root_element();
+        assert!(root.has_tag_name(("http://www.w3.org/2000/svg", "svg")));
+        assert_eq!(root.attribute("data-title"), Some("a > b"));
+        let image = root.first_element_child().unwrap();
+        assert_eq!(
+            image.attribute(("http://www.w3.org/1999/xlink", "href")),
+            Some("a.png")
+        );
+        assert!(
+            image
+                .next_sibling_element()
+                .unwrap()
+                .has_tag_name(("http://www.w3.org/2000/svg", "path"))
+        );
+    }
 
     #[test]
     fn a_chapter_becomes_a_dom_with_every_element_attribute_and_text() {

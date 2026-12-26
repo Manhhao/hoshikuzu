@@ -4,12 +4,32 @@ use crate::css::sheet::{Device, Sheet};
 pub enum Overhang {
     Jlreq,
     Spaces,
+    HalfRuby,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MonoRuby {
     Nakatsuki,
     Katatsuki,
+    KatatsukiPreferAfter,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RubyDistribution {
+    SpaceAround,
+    SpaceBetween,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RubyEdge {
+    Base,
+    Reading,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Jukugo {
+    Contextual,
+    Group,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -35,6 +55,14 @@ pub enum Kinsoku {
     VeryStrict,
     Strict,
     Loose,
+    Newspaper,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LineEnd {
+    Standard,
+    Jis4051,
+    Solid,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -67,13 +95,14 @@ impl FuriganaMode {
 pub enum Bracket {
     Novel,
     Book,
-    Authored,
+    FullWidth,
 }
 
 #[derive(Clone)]
 pub struct Settings {
     pub page_width: f32,
     pub page_height: f32,
+    pub screen_scale: f32,
     pub vertical_writing: bool,
     pub font_size: f32,
     pub horizontal_padding: f32,
@@ -86,15 +115,20 @@ pub struct Settings {
     pub max_width: f32,
     pub max_height: f32,
     pub justify_text: bool,
+    pub expand_lines: bool,
     pub text_color: [u8; 4],
     pub user_css: String,
     pub composer: Composer,
     pub kinsoku: Kinsoku,
     pub reduction: Reduction,
+    pub line_end: LineEnd,
     pub hanging: bool,
     pub bracket: Bracket,
     pub overhang: Overhang,
     pub mono_ruby: MonoRuby,
+    pub ruby_distribution: RubyDistribution,
+    pub ruby_edge: RubyEdge,
+    pub jukugo: Jukugo,
     pub adjacent_ruby: AdjacentRuby,
     pub snap_line_length: bool,
     pub align_head: bool,
@@ -111,6 +145,7 @@ impl Default for Settings {
         Settings {
             page_width: 800.0,
             page_height: 640.0,
+            screen_scale: 3.0,
             vertical_writing: true,
             font_size: 22.0,
             horizontal_padding: 0.0,
@@ -123,15 +158,20 @@ impl Default for Settings {
             max_width: 0.0,
             max_height: 0.0,
             justify_text: false,
+            expand_lines: true,
             text_color: [0, 0, 0, 255],
             user_css: String::new(),
             composer: Composer::Jlreq,
             kinsoku: Kinsoku::Strict,
             reduction: Reduction::Jlreq,
+            line_end: LineEnd::Standard,
             hanging: true,
             bracket: Bracket::Novel,
             overhang: Overhang::Jlreq,
             mono_ruby: MonoRuby::Nakatsuki,
+            ruby_distribution: RubyDistribution::SpaceAround,
+            ruby_edge: RubyEdge::Base,
+            jukugo: Jukugo::Contextual,
             adjacent_ruby: AdjacentRuby::Separate,
             snap_line_length: true,
             align_head: false,
@@ -170,6 +210,11 @@ impl Settings {
             self.page_width - left - right,
             self.page_height - top - bottom,
         )
+    }
+
+    #[cfg(feature = "books")]
+    pub(crate) fn picture_side(&self) -> u32 {
+        (self.page_width.max(self.page_height) * self.screen_scale).ceil() as u32
     }
 
     fn padding(&self) -> (f32, f32) {

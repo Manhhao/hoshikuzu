@@ -245,10 +245,12 @@ fn fill_frame(arrays: &mut FrameArrays, frame: &Frame) {
 }
 
 fn find_laid_spine_item(reader: &HoshikuzuReader, spine: usize) -> Option<&LaidSpineItem> {
-    std::iter::once(reader.reader.laid_spine_item())
-        .chain(reader.reader.neighbors())
-        .chain(&reader.measured_spine_item)
-        .find(|laid_spine_item| laid_spine_item.spine_index() == spine)
+    reader.reader.laid_spine_item_in(spine).or_else(|| {
+        reader
+            .measured_spine_item
+            .as_ref()
+            .filter(|laid_spine_item| laid_spine_item.spine_index() == spine)
+    })
 }
 
 fn keep_text(reader: &mut HoshikuzuReader, text: String) -> HoshikuzuText {
@@ -355,6 +357,7 @@ pub extern "C" fn hoshikuzu_reader_set_size(reader: &mut HoshikuzuReader, width:
 
 #[unsafe(no_mangle)]
 pub extern "C" fn hoshikuzu_reader_relayout(reader: &mut HoshikuzuReader) {
+    reader.measured_spine_item = None;
     reader.reader.relayout();
 }
 

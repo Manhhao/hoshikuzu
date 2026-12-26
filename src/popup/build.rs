@@ -2,7 +2,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::content::{ContentElement, ContentNode, GlossItem, ImageData, STYLE_PROPERTIES};
-use super::mining::DictionaryMedia;
+use super::mining::CardMedia;
 use crate::css::dom::Dom;
 
 const KANJI_RANGES: &[(u32, u32)] = &[(0x4e00, 0x9fff), (0x3400, 0x4dbf), (0xf900, 0xfaff)];
@@ -193,6 +193,7 @@ pub struct LookupResult {
     pub reading: String,
     pub matched: String,
     pub deinflection_trace: Vec<TransformGroup>,
+    pub deinflection_trace_rows: Vec<Vec<TransformGroup>>,
     pub glossaries: Vec<GlossaryEntry>,
     pub frequencies: Vec<FrequencyEntry>,
     pub pitches: Vec<PitchEntry>,
@@ -266,7 +267,7 @@ pub struct Builder<'a> {
     pub dom: &'a mut Dom<'static>,
     pub dictionary: String,
     pub scale: f32,
-    pub media: Option<&'a [DictionaryMedia]>,
+    pub(super) media: Option<&'a mut CardMedia>,
     pub files: Option<&'a dyn super::commands::Files>,
 }
 
@@ -332,7 +333,10 @@ impl Builder<'_> {
     }
 
     fn image_from_data(&mut self, parent: usize, data: &ImageData<'_>) {
-        let media_file = self.media_file(data.path.as_deref());
+        let media_file = self
+            .media
+            .as_deref_mut()
+            .map(|media| media.filename(&self.dictionary, data.path.as_deref()?));
         if media_file == Some(None) {
             self.dom.add_text(
                 parent,
@@ -388,17 +392,6 @@ impl Builder<'_> {
             width,
             inverse_aspect_ratio,
         );
-    }
-
-    fn media_file(&self, path: Option<&str>) -> Option<Option<String>> {
-        self.media.map(|media| {
-            media
-                .iter()
-                .rfind(|item| {
-                    item.dictionary == self.dictionary && Some(item.path.as_str()) == path
-                })
-                .map(|item| item.filename.clone())
-        })
     }
 
     fn image_proportions(&self, data: &ImageData<'_>) -> (f64, f64, bool) {
@@ -1017,6 +1010,7 @@ impl Builder<'_> {
 
     fn tag_rows(&mut self, parent: usize, entry: &LookupResult, settings: &PopupSettings) {
         if entry.deinflection_trace.is_empty()
+            && entry.deinflection_trace_rows.is_empty()
             && entry.frequencies.is_empty()
             && entry.pitches.is_empty()
             && !settings.show_expression_tags
@@ -1040,9 +1034,12 @@ impl Builder<'_> {
             }
         }
 
-        if !entry.deinflection_trace.is_empty() {
+        let traces = std::iter::once(&entry.deinflection_trace)
+            .chain(&entry.deinflection_trace_rows)
+            .filter(|trace| !trace.is_empty());
+        for trace in traces {
             let row = self.element(container, "div", Some("tag-row"));
-            for transform_group in &entry.deinflection_trace {
+            for transform_group in trace {
                 let tag = self.element(row, "span", Some("deinflection-tag"));
                 self.dom.set_attribute(
                     tag,
@@ -1525,31 +1522,9 @@ pub fn image_size(bytes: &[u8]) -> Option<(f64, f64)> {
             .map(|(width, height)| (width as f64, height as f64));
     }
 
-    let text = String::from_utf8_lossy(bytes);
-    let start = text.find("<svg")? + 4;
-    let tag = &text[start..start + text[start..].find('>')?];
-    let attribute = |name: &str| {
-        let mut rest = tag;
-        while let Some(index) = rest.find(name) {
-            let (before, after) = (&rest[..index], rest[index + name.len()..].trim_start());
-            rest = &rest[index + name.len()..];
-
-            if !before.ends_with(char::is_whitespace) {
-                continue;
-            }
-
-            let Some(after) = after.strip_prefix('=').map(str::trim_start) else {
-                continue;
-            };
-            let Some(quote) = after.chars().next().filter(|ch| *ch == '"' || *ch == '\'') else {
-                continue;
-            };
-
-            return after[1..].find(quote).map(|end| &after[1..1 + end]);
-        }
-
-        None
-    };
+    let doc = crate::svg::document(bytes)?;
+    let root = doc.root_element();
+    let attribute = |name: &str| root.attribute(name);
     let length = |name: &str| {
         let value = attribute(name)?.trim();
         let number = value.strip_suffix("px").unwrap_or(value);

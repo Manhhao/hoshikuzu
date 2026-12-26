@@ -5,7 +5,9 @@ use std::rc::Rc;
 use rustc_hash::FxHashMap;
 
 use crate::font::FaceId;
-pub use crate::settings::{AdjacentRuby, Bracket, Kinsoku, MonoRuby, Overhang};
+pub use crate::settings::{
+    AdjacentRuby, Bracket, Jukugo, Kinsoku, LineEnd, MonoRuby, Overhang, RubyDistribution, RubyEdge,
+};
 use crate::shape::{ShapedParagraph, Stretch};
 use crate::tree::Paragraph;
 
@@ -21,6 +23,7 @@ pub const INSEPARABLE: u8 = 8;
 pub const ITERATION_MARK: u8 = 9;
 pub const PROLONGED_SOUND_MARK: u8 = 10;
 pub const SMALL_KANA: u8 = 11;
+pub const PREFIXED_ABBREVIATION: u8 = 12;
 pub const POSTFIXED_ABBREVIATION: u8 = 13;
 pub const IDEOGRAPHIC_SPACE: u8 = 14;
 pub const HIRAGANA: u8 = 15;
@@ -232,6 +235,15 @@ pub struct Pair {
     pub can_break_before: bool,
 }
 
+// C.3
+pub(crate) fn splits_pair(ch: char, kinsoku: Kinsoku) -> bool {
+    match kinsoku {
+        Kinsoku::Newspaper => classify(ch, false, true) == INSEPARABLE,
+        Kinsoku::Loose => matches!(ch, '…' | '‥'),
+        _ => false,
+    }
+}
+
 // Table 2
 pub fn can_break(pair: &Pair, kinsoku: Kinsoku) -> bool {
     let (before, after) = (pair.before, pair.after);
@@ -260,7 +272,7 @@ pub fn can_break(pair: &Pair, kinsoku: Kinsoku) -> bool {
     };
 
     if allowed
-        || kinsoku != Kinsoku::Loose
+        || matches!(kinsoku, Kinsoku::Strict | Kinsoku::VeryStrict)
         || before == OPENING_BRACKET
         || matches!(after, CLOSING_BRACKET | FULL_STOP | COMMA)
     {
@@ -268,15 +280,26 @@ pub fn can_break(pair: &Pair, kinsoku: Kinsoku) -> bool {
     }
 
     // C.3
-    let has_middle_dot_or_percent = [pair.before_char, pair.after_char]
-        .iter()
-        .any(|ch| matches!(ch, '・' | '%' | '％'));
-    let repeated_leader = before == INSEPARABLE
-        && after == INSEPARABLE
-        && pair.before_char == pair.after_char
-        && matches!(pair.before_char, '…' | '‥');
+    if before == INSEPARABLE && after == INSEPARABLE {
+        return pair.before_char == pair.after_char && splits_pair(pair.before_char, kinsoku);
+    }
 
-    after == HYPHEN || before == HYPHEN || has_middle_dot_or_percent || repeated_leader
+    let relaxed = |class, ch| {
+        class == HYPHEN
+            || matches!(ch, '・' | '%' | '％')
+            || (kinsoku == Kinsoku::Newspaper
+                && matches!(
+                    class,
+                    DIVIDING_PUNCTUATION
+                        | MIDDLE_DOT
+                        | ITERATION_MARK
+                        | PROLONGED_SOUND_MARK
+                        | SMALL_KANA
+                        | PREFIXED_ABBREVIATION
+                        | POSTFIXED_ABBREVIATION
+                ))
+    };
+    relaxed(before, pair.before_char) || relaxed(after, pair.after_char)
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -320,10 +343,14 @@ pub struct Item {
 pub struct Options {
     pub kinsoku: Kinsoku,
     pub is_books_reduction: bool,
+    pub line_end: LineEnd,
     pub hanging: bool,
     pub bracket: Bracket,
     pub overhang: Overhang,
     pub mono_ruby: MonoRuby,
+    pub ruby_distribution: RubyDistribution,
+    pub ruby_edge: RubyEdge,
+    pub jukugo: Jukugo,
     pub justifies: bool,
     pub justifies_last: bool,
 }
@@ -771,24 +798,36 @@ fn line_head_spacing(item: &Item, follows_break: bool, options: &Options) -> f32
     }
 
     match options.bracket {
-        Bracket::Authored => item.size / 2.0,
+        Bracket::FullWidth => item.size / 2.0,
         Bracket::Novel if follows_break => item.size / 2.0,
         _ => 0.0,
     }
 }
 
 // §3.1.9
-fn line_end_spacing(item: &Item) -> Adjustment {
-    match item.class {
+fn line_end_spacing(item: &Item, options: &Options) -> Adjustment {
+    match (options.line_end, item.class) {
+        // D.1, Table 4
+        (LineEnd::Jis4051, FULL_STOP) => Adjustment {
+            amount: item.size / 2.0,
+            step: 0,
+        },
+        (LineEnd::Jis4051, _) | (LineEnd::Solid, CLOSING_BRACKET | FULL_STOP | COMMA) => {
+            Adjustment::default()
+        }
         // §3.8.3 b
-        CLOSING_BRACKET | FULL_STOP | COMMA => Adjustment {
+        (_, CLOSING_BRACKET | FULL_STOP | COMMA) => Adjustment {
             amount: item.size / 2.0,
             step: reduce::LINE_END,
         },
         // §3.8.3 c
-        MIDDLE_DOT => Adjustment {
+        (_, MIDDLE_DOT) => Adjustment {
             amount: item.size / 4.0,
-            step: reduce::MIDDLE_DOT_AT_LINE_END,
+            step: if options.is_books_reduction {
+                0
+            } else {
+                reduce::MIDDLE_DOT_AT_LINE_END
+            },
         },
         _ => Adjustment::default(),
     }
@@ -806,6 +845,16 @@ fn overhang_limit(
         return 0.0;
     }
 
+    if options.overhang == Overhang::HalfRuby
+        && neighbor.first_char != crate::tree::OBJECT_REPLACEMENT
+        && matches!(
+            neighbor.class,
+            IDEOGRAPH | HIRAGANA | KATAKANA | PROLONGED_SOUND_MARK | SMALL_KANA
+        )
+    {
+        return (ruby.annotation_size / 2.0).min(neighbor.advance + gap);
+    }
+
     let limit = match (cell.kind, cell.note) {
         // B.2 note 1
         (CellKind::Note, spacing_note::RUBY_AFTER_OPENING_BRACKET) => 0.5,
@@ -818,7 +867,9 @@ fn overhang_limit(
     } * ruby.annotation_size;
 
     match (cell.kind, cell.note, options.overhang) {
-        (CellKind::Space, _, Overhang::Jlreq) if neighbor.class == MIDDLE_DOT => {
+        (CellKind::Space, _, Overhang::Jlreq | Overhang::HalfRuby)
+            if neighbor.class == MIDDLE_DOT =>
+        {
             ruby.annotation_size.min(gap + ruby.annotation_size / 2.0)
         }
         (CellKind::Space, _, _) => limit.min(gap),
@@ -860,19 +911,18 @@ fn place_ruby(
         options,
         (at_start || after_overhang, at_end),
     );
-    let edges = (at_start, at_end);
-
-    if complex.len() == 1 {
-        return place_single(
-            &paragraph.parts,
-            &items[complex.start],
-            edges,
-            allowance,
-            options,
-        );
+    let edges = match options.ruby_edge {
+        RubyEdge::Base => (at_start, at_end),
+        RubyEdge::Reading => (false, false),
+    };
+    let group = &items[complex];
+    let grouped =
+        options.jukugo == Jukugo::Group && group.iter().any(|item| item.readings.len() >= 3);
+    if group.len() == 1 || grouped {
+        place_group(&paragraph.parts, group, edges, allowance, options)
+    } else {
+        place_jukugo(&paragraph.parts, group, edges, allowance, options.mono_ruby)
     }
-
-    place_jukugo(&paragraph.parts, &items[complex], edges, allowance)
 }
 
 fn overhang_allowances(
@@ -925,178 +975,225 @@ fn reading_shifts(
         .collect()
 }
 
-fn place_single(
-    parts: &[Range<u32>],
+// §3.3.5
+fn shoulder_aligned(item: &Item, alignment: MonoRuby) -> bool {
+    alignment != MonoRuby::Nakatsuki
+        && item.bases.len() == 1
+        && item.readings.len() == 1
+        && !item.has_western_reading
+}
+
+// §3.3.5, §3.3.8
+fn mono_gaps(
     item: &Item,
+    excess: f32,
     (at_start, at_end): (bool, bool),
-    (allowance_before, allowance_after): (f32, f32),
+    (before, after): (f32, f32),
+    alignment: MonoRuby,
+) -> (f32, f32) {
+    if at_start {
+        return (0.0, excess);
+    }
+    if at_end {
+        return (excess, 0.0);
+    }
+    if alignment == MonoRuby::KatatsukiPreferAfter
+        && item.bases.len() == 1
+        && item.readings.len() >= 3
+        && !item.has_western_reading
+    {
+        let following = excess.min(after);
+        let preceding = (excess - following).min(before);
+        let half = (excess - following - preceding) / 2.0;
+        return (preceding + half, following + half);
+    }
+    (excess / 2.0, excess / 2.0)
+}
+
+// §3.3.6
+fn reading_spacing(items: &[Item], bases: usize, space: f32, options: &Options) -> (f32, f32) {
+    if items.len() == 1 && shoulder_aligned(&items[0], options.mono_ruby) {
+        return (0.0, 0.0);
+    }
+    let count: usize = items.iter().map(|item| item.readings.len()).sum();
+    if bases == 1 || count < 2 || items.iter().any(|item| item.has_western_reading) {
+        return (space / 2.0, 0.0);
+    }
+    let edge = match options.ruby_distribution {
+        RubyDistribution::SpaceAround => (space / (2 * count) as f32).min(items[0].annotation_size),
+        RubyDistribution::SpaceBetween => 0.0,
+    };
+    (edge, (space - 2.0 * edge) / (count - 1) as f32)
+}
+
+// §3.3.6, §3.3.8
+fn base_spacing(
+    items: &[Item],
+    count: usize,
+    spare: f32,
+    leading: f32,
+    (at_start, at_end): (bool, bool),
+    distribution: RubyDistribution,
+) -> (f32, f32) {
+    if count == 1 || items.iter().any(|item| item.has_western_base) {
+        return (leading, 0.0);
+    }
+    if distribution == RubyDistribution::SpaceBetween {
+        return (0.0, spare / (count - 1) as f32);
+    }
+    let interval = spare / count as f32;
+    let lead = if at_start {
+        0.0
+    } else if at_end {
+        interval
+    } else {
+        interval / 2.0
+    };
+    (lead, interval)
+}
+
+// §3.3.5 to §3.3.8
+fn place_group(
+    parts: &[Range<u32>],
+    items: &[Item],
+    edges: (bool, bool),
+    allowance: (f32, f32),
     options: &Options,
 ) -> RubyPlacement {
-    let base = item.advance;
-    let excess = item.reading_length - base;
-    let n = item.bases.len().max(1);
+    let base: f32 = items.iter().map(|item| item.advance).sum();
+    let length: f32 = items.iter().map(|item| item.reading_length).sum();
+    let bases = items
+        .iter()
+        .map(|item| item.bases.len())
+        .sum::<usize>()
+        .max(1);
+    let excess = length - base;
+    let mut placed = Vec::with_capacity(items.len());
 
     if excess <= 0.0 {
-        let reading_count = item.readings.len();
-        // §3.3.5
-        let is_katatsuki = options.mono_ruby == MonoRuby::Katatsuki
-            && item.class == SIMPLE_RUBY
-            && n == 1
-            && !item.has_western_reading;
-        let shifts = if is_katatsuki {
-            reading_shifts(parts, item, 0.0, 0.0)
-        } else if n == 1 || reading_count < 2 || item.has_western_reading {
-            reading_shifts(parts, item, -excess / 2.0, 0.0)
-        } else {
-            let edge = (-excess / (2 * reading_count) as f32).min(item.size / 2.0);
-            reading_shifts(
-                parts,
-                item,
-                edge,
-                (-excess - 2.0 * edge) / (reading_count - 1) as f32,
-            )
-        };
+        let (mut start, interval) = reading_spacing(items, bases, -excess, options);
+        for item in items {
+            placed.push(PlacedItem {
+                width: item.advance,
+                shifts: reading_shifts(parts, item, start, interval),
+            });
+            start += item.reading_length + item.readings.len() as f32 * interval - item.advance;
+        }
         return RubyPlacement {
-            items: vec![PlacedItem {
-                width: base,
-                shifts,
-            }],
+            items: placed,
             overhang_before: 0.0,
             overhang_after: 0.0,
         };
     }
 
-    let (excess_before, excess_after) = match (at_start, at_end) {
-        (true, _) => (0.0, excess),
-        (false, true) => (excess, 0.0),
-        _ => (excess / 2.0, excess / 2.0),
-    };
-    let (overhang_before, overhang_after) = (
-        excess_before.min(allowance_before),
-        excess_after.min(allowance_after),
-    );
-    let spare = excess_before + excess_after - overhang_before - overhang_after;
-    let mut shifts: Vec<(Range<u32>, f32)> = if n == 1 || item.has_western_base {
-        item.bases
-            .clone()
-            .map(|part| {
-                (
-                    parts[part as usize].clone(),
-                    excess_before - overhang_before,
-                )
-            })
-            .collect()
+    let alignment = if items.len() == 1 {
+        options.mono_ruby
     } else {
-        let first = if at_start {
-            0.0
-        } else if at_end {
-            1.0
-        } else {
-            0.5
-        };
-        item.bases
+        MonoRuby::Nakatsuki
+    };
+    let (before, after) = mono_gaps(&items[0], excess, edges, allowance, alignment);
+    let overhang_before = before.min(allowance.0);
+    let overhang_after = after.min(allowance.1);
+    let spare = excess - overhang_before - overhang_after;
+    let (mut base_start, interval) = base_spacing(
+        items,
+        bases,
+        spare,
+        before - overhang_before,
+        edges,
+        options.ruby_distribution,
+    );
+    let mut reading_start = -overhang_before;
+    for item in items {
+        let mut shifts: Vec<_> = item
+            .bases
             .clone()
             .enumerate()
             .map(|(i, part)| {
                 (
                     parts[part as usize].clone(),
-                    spare / n as f32 * (i as f32 + first),
+                    base_start + i as f32 * interval,
                 )
             })
-            .collect()
-    };
-
-    shifts.extend(reading_shifts(parts, item, -overhang_before, 0.0));
-
+            .collect();
+        shifts.extend(reading_shifts(parts, item, reading_start, 0.0));
+        let extra = spare * item.bases.len().max(1) as f32 / bases as f32;
+        let width = item.advance + extra;
+        placed.push(PlacedItem { width, shifts });
+        base_start += interval * item.bases.len() as f32 - extra;
+        reading_start += item.reading_length - width;
+    }
     RubyPlacement {
-        items: vec![PlacedItem {
-            width: base + spare,
-            shifts,
-        }],
+        items: placed,
         overhang_before,
         overhang_after,
     }
 }
 
-struct Cells {
-    cells: Vec<(f32, f32, f32)>,
-    extra: Vec<f32>,
-    earliest: Vec<f32>,
-    latest: Vec<f32>,
+struct RubyCell {
+    position: f32,
     width: f32,
-    fits: bool,
+    base: f32,
+    earliest: f32,
+    latest: f32,
+    expanded: bool,
 }
 
 fn arrange_cells(
+    cells: &mut Vec<RubyCell>,
     items: &[Item],
     (at_start, at_end): (bool, bool),
     (allowance_before, allowance_after): (f32, f32),
     spare: f32,
-) -> Cells {
+    wide_length: f32,
+) -> bool {
+    cells.clear();
     let n = items.len();
-    let wide_length: f32 = items
-        .iter()
-        .filter(|item| item.reading_length > item.advance)
-        .map(|item| item.reading_length)
-        .sum();
-    let extra: Vec<f32> = items
-        .iter()
-        .map(|item| {
-            if item.reading_length > item.advance {
-                spare * item.reading_length / wide_length
-            } else {
-                0.0
-            }
-        })
-        .collect();
-    let mut cells = Vec::with_capacity(n);
     let mut x = 0.0;
+    let mut earliest = -allowance_before;
 
     for (i, item) in items.iter().enumerate() {
+        let extra = if spare > 0.0 && item.reading_length > item.advance {
+            spare * item.reading_length / wide_length
+        } else {
+            0.0
+        };
         let lead = if i == 0 && at_start {
             0.0
         } else if i == n - 1 && at_end {
-            extra[i]
+            extra
         } else {
-            extra[i] / 2.0
+            extra / 2.0
         };
 
-        cells.push((x, item.advance + extra[i], x + lead));
-        x += item.advance + extra[i];
+        let base = x + lead;
+        let width = item.advance + extra;
+        cells.push(RubyCell {
+            position: x,
+            width,
+            base,
+            earliest,
+            latest: 0.0,
+            expanded: extra > 0.0,
+        });
+        if i + 1 < n {
+            earliest = (base + item.advance - items[i + 1].annotation_size)
+                .max(earliest + item.reading_length);
+        }
+        x += width;
     }
 
-    let mut earliest = vec![0.0; n];
-
-    for i in 0..n {
-        earliest[i] = if i == 0 {
-            -allowance_before
-        } else {
-            (cells[i - 1].2 + items[i - 1].advance - items[i].annotation_size)
-                .max(earliest[i - 1] + items[i - 1].reading_length)
-        };
-    }
-
-    let mut latest = vec![0.0; n];
-
+    let mut latest = x + allowance_after;
+    let mut fits = true;
     for i in (0..n).rev() {
-        latest[i] = if i == n - 1 {
-            x + allowance_after
-        } else {
-            (cells[i + 1].2 + items[i].annotation_size)
-                .min(latest[i + 1] - items[i + 1].reading_length)
-        };
+        cells[i].latest = latest;
+        fits &= cells[i].earliest + items[i].reading_length <= latest + 1e-4;
+        if i > 0 {
+            latest = (cells[i].base + items[i - 1].annotation_size)
+                .min(latest - items[i].reading_length);
+        }
     }
-
-    let fits = (0..n).all(|i| earliest[i] + items[i].reading_length <= latest[i] + 1e-4);
-
-    Cells {
-        cells,
-        extra,
-        earliest,
-        latest,
-        width: x,
-        fits,
-    }
+    fits
 }
 
 fn place_jukugo(
@@ -1104,50 +1201,86 @@ fn place_jukugo(
     items: &[Item],
     edges: (bool, bool),
     allowance: (f32, f32),
+    alignment: MonoRuby,
 ) -> RubyPlacement {
-    let mut spare = 0.0;
+    // §3.3.7
+    let per_character = items
+        .iter()
+        .all(|item| item.readings.len() <= 2 && item.reading_length <= item.advance);
 
-    if !arrange_cells(items, edges, allowance, 0.0).fits {
+    if per_character {
+        let placed = items
+            .iter()
+            .map(|item| {
+                let start = if shoulder_aligned(item, alignment) {
+                    0.0
+                } else {
+                    (item.advance - item.reading_length) / 2.0
+                };
+                PlacedItem {
+                    width: item.advance,
+                    shifts: reading_shifts(parts, item, start, 0.0),
+                }
+            })
+            .collect();
+        return RubyPlacement {
+            items: placed,
+            overhang_before: 0.0,
+            overhang_after: 0.0,
+        };
+    }
+
+    // F.2
+    let mut cells = Vec::with_capacity(items.len());
+    let mut fits = |room| arrange_cells(&mut cells, items, edges, room, 0.0, 0.0);
+    let enough = fits((0.0, 0.0))
+        || (allowance.1 > 0.0 && fits((0.0, allowance.1)))
+        || (allowance.0 > 0.0 && fits(allowance));
+
+    // F.3
+    if !enough {
+        let wide_length = items
+            .iter()
+            .filter(|item| item.reading_length > item.advance)
+            .map(|item| item.reading_length)
+            .sum();
+        let mut fits =
+            |spare| arrange_cells(&mut cells, items, edges, allowance, spare, wide_length);
         let (mut low, mut high) = (
             0.0,
             items.iter().map(|item| item.reading_length).sum::<f32>(),
         );
-
         for _ in 0..30 {
             let mid = (low + high) / 2.0;
-            if arrange_cells(items, edges, allowance, mid).fits {
-                high = mid
-            } else {
-                low = mid
+            if mid == low || mid == high {
+                break;
             }
+            if fits(mid) { high = mid } else { low = mid }
         }
-
-        spare = high;
+        fits(high);
     }
 
-    let Cells {
-        cells,
-        extra,
-        earliest,
-        latest,
-        width: total_width,
-        ..
-    } = arrange_cells(items, edges, allowance, spare);
-
-    let mut placed = Vec::new();
+    let mut placed = Vec::with_capacity(items.len());
+    let mut total_width = 0.0;
     let mut end = f32::MIN;
     let mut first = 0.0;
 
-    for (i, item) in items.iter().enumerate() {
-        let (cell, width, base) = cells[i];
-        let preferred = if item.reading_length > item.advance && extra[i] == 0.0 {
+    for (i, (item, cell)) in items.iter().zip(cells).enumerate() {
+        let RubyCell {
+            base,
+            position,
+            width,
+            ..
+        } = cell;
+        total_width = position + width;
+        let preferred = if item.reading_length > item.advance && !cell.expanded {
             base
         } else {
             base + (item.advance - item.reading_length) / 2.0
         };
         let start = preferred
-            .min(latest[i] - item.reading_length)
-            .max(earliest[i])
+            .min(cell.latest - item.reading_length)
+            .max(cell.earliest)
             .max(end);
         end = start + item.reading_length;
 
@@ -1158,9 +1291,9 @@ fn place_jukugo(
         let mut shifts: Vec<(Range<u32>, f32)> = item
             .bases
             .clone()
-            .map(|part| (parts[part as usize].clone(), base - cell))
+            .map(|part| (parts[part as usize].clone(), base - position))
             .collect();
-        shifts.extend(reading_shifts(parts, item, start - cell, 0.0));
+        shifts.extend(reading_shifts(parts, item, start - position, 0.0));
         placed.push(PlacedItem { width, shifts });
     }
 
@@ -1421,21 +1554,18 @@ impl<'a> ParagraphComposer<'a> {
 
         *natural += self.glue[k].natural;
 
-        if self.options.justifies {
-            let reduction_sum = self.glue[k].reduction[0].amount + self.glue[k].reduction[1].amount;
-            *shrink += reduction_sum.min(self.glue[k].natural - floor).max(0.0);
+        let reduction_sum = self.glue[k].reduction[0].amount + self.glue[k].reduction[1].amount;
+        *shrink += reduction_sum.min(self.glue[k].natural - floor).max(0.0);
 
-            if item.class == WESTERN_SPACE && k + 1 != line.end {
-                *shrink += (width - item.size / 4.0).max(0.0);
-            }
+        if item.class == WESTERN_SPACE && k + 1 != line.end {
+            *shrink += (width - item.size / 4.0).max(0.0);
         }
     }
 
     fn line_widths(&self, (natural, shrink): (f32, f32), line: &Range<usize>) -> (f32, f32) {
-        (
-            natural + line_end_spacing(&self.items[line.end - 1]).amount,
-            natural - shrink,
-        )
+        let end = line_end_spacing(&self.items[line.end - 1], self.options);
+        let fixed = if end.step == 0 { end.amount } else { 0.0 };
+        (natural + end.amount, natural - shrink + fixed)
     }
 
     fn breakable_after(&self, last: usize) -> bool {
@@ -1563,9 +1693,10 @@ impl<'a> ParagraphComposer<'a> {
                     (start..best + 1, None, false)
                 }
                 (_, Some(hang), ..) if best.is_none_or(|(best, _)| hang > best) => {
-                    let fits_trimmed = self.measure(&(start..hang + 1), follows_break).0
-                        - line_end_spacing(&items[hang]).amount
-                        <= available + EPS;
+                    let end = line_end_spacing(&items[hang], self.options);
+                    let trim = if end.step == 0 { 0.0 } else { end.amount };
+                    let fits_trimmed =
+                        self.measure(&(start..hang + 1), follows_break).0 - trim <= available + EPS;
                     (start..hang + 1, (!fits_trimmed).then_some(hang), false)
                 }
                 (_, _, Some(pull_in), _) => (start..pull_in + 1, None, false),
@@ -1596,6 +1727,8 @@ impl<'a> ParagraphComposer<'a> {
             };
             let (range, overflows) =
                 fill_end.map_or((range, overflows), |last| (start..last + 1, true));
+            let overflows =
+                overflows && (range.end == next_break || !self.glue[range.end].after_pair);
             let range = if range.end + 1 == next_break && items[range.end].class == WESTERN_SPACE {
                 range.start..next_break
             } else {
@@ -1704,7 +1837,12 @@ impl<'a> ParagraphComposer<'a> {
                 self.line_widths(sum, &line)
             };
 
-            if self.breakable_after(last) {
+            // C.2 note 5
+            let splits_run = self.options.kinsoku != Kinsoku::VeryStrict
+                && last + 1 < next_break
+                && self.glue[last + 1].after_pair;
+
+            if last + 1 == next_break || self.glue[last + 1].breakable || splits_run {
                 if natural <= available + EPS {
                     best = Some((last, natural));
                 } else if !has_overflowed {
@@ -1784,7 +1922,11 @@ impl<'a> ParagraphComposer<'a> {
             .map_or(start, |last| last + 1);
         let to = (end..next_break).find(|&last| breaks_after(last)).unwrap();
 
-        if self.measure(&(from..to + 1), false).1 <= length + EPS {
+        if self.measure(&(from..to + 1), false).1 <= length + EPS
+            || (from < to
+                && self.hangable(to)
+                && self.measure(&(from..to), false).1 <= length + EPS)
+        {
             return None;
         }
 
@@ -1810,7 +1952,7 @@ impl<'a> ParagraphComposer<'a> {
     ) {
         let n = lines.len();
 
-        if n < 2 || !self.options.justifies {
+        if n < 2 {
             return;
         }
 
@@ -1876,7 +2018,7 @@ impl<'a> ParagraphComposer<'a> {
         let line_end = if hanging_mark.is_some() {
             Adjustment::default()
         } else {
-            line_end_spacing(&items[content.end - 1])
+            line_end_spacing(&items[content.end - 1], self.options)
         };
         let excess = widths.iter().sum::<f32>() + gaps.iter().sum::<f32>() + line_end.amount
             - (length - indent);
@@ -1943,6 +2085,7 @@ impl<'a> ParagraphComposer<'a> {
         let count = content.len();
         let last = content.end - 1;
         let mut end_spacing = line_end.amount;
+        let mut trimmed_before_dot = 0.0;
 
         for step in reduce::WESTERN_SPACE..=reduce::JAPANESE_AND_WESTERN {
             if excess <= EPS {
@@ -1956,19 +2099,30 @@ impl<'a> ParagraphComposer<'a> {
                 // D.2 note 5
                 if items[last].class == MIDDLE_DOT && count > 1 {
                     let i = count - 1;
-                    let trim = (items[last].size / 4.0).min(gaps[i] - floors[i]).max(0.0);
-                    gaps[i] -= trim;
-                    removed += trim;
+                    trimmed_before_dot = (items[last].size / 4.0).min(gaps[i] - floors[i]).max(0.0);
+                    gaps[i] -= trimmed_before_dot;
+                    removed += trimmed_before_dot;
                 }
 
                 excess -= removed;
                 continue;
             }
 
-            if !self.options.justifies {
-                continue;
-            }
-
+            let reducible = |i: usize, gap: f32| {
+                let k = content.start + i;
+                let used = if k == last && step == reduce::MIDDLE_DOT {
+                    trimmed_before_dot
+                } else {
+                    0.0
+                };
+                self.glue[k]
+                    .reduction
+                    .iter()
+                    .find(|adjustment| adjustment.step == step)
+                    .map_or(0.0, |adjustment| {
+                        (adjustment.amount - used).min(gap - floors[i]).max(0.0)
+                    })
+            };
             let mut total = 0.0f32;
             for i in 1..count {
                 let k = content.start + i;
@@ -1979,11 +2133,7 @@ impl<'a> ParagraphComposer<'a> {
                     total += (widths[i] - items[k].size / 4.0).max(0.0);
                 }
 
-                for adjustment in &self.glue[k].reduction {
-                    if adjustment.step == step && adjustment.amount > 0.0 {
-                        total += adjustment.amount.min(gaps[i] - floors[i]).max(0.0);
-                    }
-                }
+                total += reducible(i, gaps[i]);
             }
 
             if total > 0.0 {
@@ -1999,14 +2149,7 @@ impl<'a> ParagraphComposer<'a> {
                         widths[i] -= (widths[i] - items[k].size / 4.0).max(0.0) * fraction;
                     }
 
-                    let room = gaps[i] - floors[i];
-                    let mut reduce_gap = 0.0f32;
-                    for adjustment in &self.glue[k].reduction {
-                        if adjustment.step == step && adjustment.amount > 0.0 {
-                            reduce_gap += adjustment.amount.min(room).max(0.0) * fraction;
-                        }
-                    }
-                    gaps[i] -= reduce_gap;
+                    gaps[i] -= reducible(i, gaps[i]) * fraction;
                 }
 
                 excess -= total * fraction;
@@ -2185,10 +2328,14 @@ mod tests {
         Options {
             kinsoku: Kinsoku::VeryStrict,
             is_books_reduction: false,
+            line_end: LineEnd::Standard,
             hanging: true,
             bracket: Bracket::Novel,
             overhang: Overhang::Jlreq,
             mono_ruby: MonoRuby::Nakatsuki,
+            ruby_distribution: RubyDistribution::SpaceAround,
+            ruby_edge: RubyEdge::Base,
+            jukugo: Jukugo::Contextual,
             justifies: true,
             justifies_last: false,
         }
@@ -2539,15 +2686,20 @@ mod tests {
     }
 
     #[test]
-    fn a_run_of_one_inseparable_character_breaks_after_each_pair() {
-        let text = Sample::new("あいう――――――え", Kinsoku::VeryStrict);
-        assert_eq!(units(&text.compose(6.0, 0.0, &options())), [0..5, 5..10]);
-
-        let text = Sample::new("あいう―――え", Kinsoku::VeryStrict);
-        assert_eq!(units(&text.compose(4.0, 0.0, &options())), [0..3, 3..7]);
-
-        let text = Sample::new("あいう――い――え", Kinsoku::VeryStrict);
-        assert_eq!(units(&text.compose(4.0, 0.0, &options()))[0], 0..3);
+    fn only_the_very_strict_level_keeps_a_run_of_pairs_whole() {
+        for (kinsoku, first_end) in [
+            (Kinsoku::Loose, 5),
+            (Kinsoku::Strict, 5),
+            (Kinsoku::VeryStrict, 3),
+        ] {
+            let options = Options {
+                kinsoku,
+                ..options()
+            };
+            let text = Sample::new("あいう――――――え", kinsoku);
+            let lines = text.compose(6.0, 0.0, &options);
+            assert_eq!(lines[0].units, 0..first_end, "{kinsoku:?}");
+        }
     }
 
     #[test]
@@ -2685,6 +2837,176 @@ mod tests {
     }
 
     #[test]
+    fn long_vertical_mono_ruby_prefers_the_following_kana_in_figure_122() {
+        for (body, base, reading, width) in [
+            ("の木に", 1.0, 1.0, 3.0),
+            ("字木に", 1.0, 1.0, 3.0),
+            ("の木字", 1.0, 0.5, 3.0),
+            ("字木字", 1.25, 1.0, 3.5),
+        ] {
+            let mut text = Sample::new(body, Kinsoku::VeryStrict);
+            text.ruby(1, 1, &[3], SIMPLE_RUBY, 1);
+            let line = text
+                .compose(
+                    20.0,
+                    0.0,
+                    &Options {
+                        mono_ruby: MonoRuby::KatatsukiPreferAfter,
+                        ..options()
+                    },
+                )
+                .remove(0);
+            assert_close(
+                &[text.part(&line, 1, 0), text.part(&line, 1, 1), line.width],
+                &[base, reading, width],
+            );
+        }
+
+        let mut text = Sample::new("の木に", Kinsoku::VeryStrict);
+        text.ruby(1, 1, &[1], SIMPLE_RUBY, 1);
+        let line = text
+            .compose(
+                20.0,
+                0.0,
+                &Options {
+                    mono_ruby: MonoRuby::KatatsukiPreferAfter,
+                    ..options()
+                },
+            )
+            .remove(0);
+        assert_close(&[text.part(&line, 1, 1)], &[1.0]);
+    }
+
+    #[test]
+    fn the_two_group_distributions_follow_figures_124_to_128() {
+        for (distribution, head, step, short_base, long_base) in [
+            (
+                RubyDistribution::SpaceAround,
+                1.0 / 12.0,
+                1.0 / 6.0,
+                1.125,
+                2.375,
+            ),
+            (RubyDistribution::SpaceBetween, 0.0, 0.25, 1.0, 2.5),
+        ] {
+            let options = Options {
+                ruby_distribution: distribution,
+                ..options()
+            };
+            let mut text = Sample::new("木木", Kinsoku::VeryStrict);
+            text.ruby(0, 2, &[3], SIMPLE_RUBY, 1);
+            let line = text.compose(20.0, 0.0, &options).remove(0);
+            assert_close(
+                &[
+                    text.part(&line, 0, 2),
+                    text.part(&line, 0, 3),
+                    text.part(&line, 0, 4),
+                ],
+                &[head, head + step, head + 2.0 * step],
+            );
+
+            let mut text = Sample::new("字木木字", Kinsoku::VeryStrict);
+            text.ruby(1, 2, &[5], SIMPLE_RUBY, 1);
+            let line = text.compose(20.0, 0.0, &options).remove(0);
+            assert_close(
+                &[
+                    text.part(&line, 1, 0),
+                    text.part(&line, 1, 1) + 1.0,
+                    line.width,
+                ],
+                &[short_base, long_base, 4.5],
+            );
+        }
+
+        let mut text = Sample::new("木木木木木木木", Kinsoku::VeryStrict);
+        text.ruby(0, 7, &[2], SIMPLE_RUBY, 1);
+        let line = text.compose(20.0, 0.0, &options()).remove(0);
+        assert_close(
+            &[text.part(&line, 0, 7), text.part(&line, 0, 8) + 1.0],
+            &[0.5, 6.5],
+        );
+    }
+
+    #[test]
+    fn half_a_ruby_em_can_extend_over_ideographs_and_kana_in_figure_139() {
+        for body in ["字木字", "の木に", "カ木ナ"] {
+            let (text, line) = compose_mono_ruby(body, 1, Overhang::HalfRuby);
+            assert_close(
+                &[text.part(&line, 1, 0), text.part(&line, 1, 1), line.width],
+                &[1.25, 0.75, 3.5],
+            );
+        }
+    }
+
+    #[test]
+    fn the_two_line_edge_alignments_follow_figures_141_and_142() {
+        for (ruby_edge, head, tail) in [(RubyEdge::Base, 0.0, 0.5), (RubyEdge::Reading, 0.25, 0.25)]
+        {
+            let options = Options {
+                ruby_edge,
+                ..options()
+            };
+            let mut text = Sample::new("木字", Kinsoku::VeryStrict);
+            text.ruby(0, 1, &[3], SIMPLE_RUBY, 1);
+            let line = text.compose(20.0, 0.0, &options).remove(0);
+            assert_close(
+                &[text.part(&line, 0, 0), text.part(&line, 0, 1)],
+                &[head, 0.0],
+            );
+
+            let mut text = Sample::new("字木字字", Kinsoku::VeryStrict);
+            text.ruby(1, 1, &[3], SIMPLE_RUBY, 1);
+            let line = text.compose(2.5, 0.0, &options).remove(0);
+            assert_eq!(line.units, 0..2);
+            assert_close(
+                &[text.part(&line, 1, 0), text.part(&line, 1, 1)],
+                &[1.0 + tail, 1.0],
+            );
+        }
+    }
+
+    #[test]
+    fn a_compound_can_use_group_placement_for_long_readings_as_in_figure_130() {
+        let options = Options {
+            jukugo: Jukugo::Group,
+            ..options()
+        };
+        let mut text = Sample::new("字木木字", Kinsoku::VeryStrict);
+        text.ruby(1, 2, &[1, 4], JUKUGO_RUBY, 1);
+        let line = text.compose(20.0, 0.0, &options).remove(0);
+        assert_close(
+            &[
+                text.part(&line, 1, 0),
+                text.part(&line, 2, 2),
+                text.part(&line, 1, 1),
+                text.part(&line, 2, 3),
+                line.width,
+            ],
+            &[1.125, 2.375, 1.0, 1.5, 4.5],
+        );
+        let mut text = Sample::new("木木木", Kinsoku::VeryStrict);
+        text.ruby(0, 3, &[1, 3, 1], JUKUGO_RUBY, 1);
+        let line = text.compose(20.0, 0.0, &options).remove(0);
+        assert_close(
+            &[
+                text.part(&line, 0, 1),
+                text.part(&line, 1, 3),
+                text.part(&line, 2, 7),
+                line.width,
+            ],
+            &[0.05, 0.65, 2.45, 3.0],
+        );
+
+        let mut text = Sample::new("木木", Kinsoku::VeryStrict);
+        text.ruby(0, 2, &[1, 2], JUKUGO_RUBY, 1);
+        let line = text.compose(20.0, 0.0, &options).remove(0);
+        assert_close(
+            &[text.part(&line, 0, 1), text.part(&line, 1, 3)],
+            &[0.25, 1.0],
+        );
+    }
+
+    #[test]
     fn example_14_ruby_overhangs_kana_on_both_sides() {
         let (text, line) = compose_mono_ruby("の掌に", 1, Overhang::Jlreq);
 
@@ -2735,6 +3057,39 @@ mod tests {
             &[reading(&text, &centered, 5), reading(&text, &line, 5)],
             &[5.75, 5.75],
         );
+    }
+
+    #[test]
+    fn short_jukugo_readings_follow_mono_alignment_even_across_a_break() {
+        let shoulder = Options {
+            mono_ruby: MonoRuby::Katatsuki,
+            ..options()
+        };
+        for (word, second) in [("畏怖", 1), ("杞憂", 2)] {
+            let mut text = Sample::new(word, Kinsoku::VeryStrict);
+            text.ruby(0, 2, &[1, second], JUKUGO_RUBY, 9);
+            for width in [2.0, 1.0] {
+                let middle = text.compose(width, 0.0, &options());
+                let top = text.compose(width, 0.0, &shoulder);
+                assert_eq!(units(&top), units(&middle));
+                assert_eq!(top.len(), (2.0 / width) as usize);
+                for (a, b) in middle.iter().zip(&top) {
+                    assert_close(&a.pens, &b.pens);
+                    for i in a.units.clone() {
+                        let base = text.items[i].bases.start;
+                        let reading = text.items[i].readings.start;
+                        let inset = (1.0 - text.items[i].reading_length) / 2.0;
+                        assert_close(
+                            &[
+                                text.part(a, i, reading) - text.part(a, i, base),
+                                text.part(b, i, reading) - text.part(b, i, base),
+                            ],
+                            &[inset, 0.0],
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -3013,7 +3368,7 @@ mod tests {
         for (bracket, at) in [
             (Bracket::Novel, 0.5),
             (Bracket::Book, 1.0),
-            (Bracket::Authored, 1.5),
+            (Bracket::FullWidth, 1.5),
         ] {
             let line = text
                 .compose(
@@ -3033,7 +3388,7 @@ mod tests {
         for (bracket, at) in [
             (Bracket::Novel, 0.0),
             (Bracket::Book, 0.0),
-            (Bracket::Authored, 0.5),
+            (Bracket::FullWidth, 0.5),
         ] {
             let lines = text.compose(
                 3.0,
@@ -3074,6 +3429,166 @@ mod tests {
         let lines = text.compose(6.5, 0.0, &options());
         assert_eq!(units(&lines), vec![0..8]);
         assert_close(&[lines[0].width], &[6.5]);
+    }
+
+    #[test]
+    fn the_four_levels_relax_only_the_pairs_in_appendix_c3() {
+        let levels = [
+            Kinsoku::Newspaper,
+            Kinsoku::Loose,
+            Kinsoku::Strict,
+            Kinsoku::VeryStrict,
+        ];
+        for (before, after, last) in [
+            ('木', '々', 3),
+            ('カ', 'ー', 3),
+            ('木', 'ぁ', 3),
+            ('木', 'ッ', 3),
+            ('木', '・', 2),
+            ('五', '％', 2),
+            ('…', '…', 2),
+            ('‥', '‥', 2),
+            ('木', '‐', 2),
+            ('木', '！', 1),
+            ('木', '？', 1),
+            ('木', '：', 1),
+            ('木', 'ゝ', 1),
+            ('五', '℃', 1),
+            ('￥', '五', 1),
+            ('―', '―', 1),
+            ('—', '—', 1),
+            ('木', '。', 0),
+            ('木', '、', 0),
+            ('木', '」', 0),
+            ('「', '木', 0),
+            ('「', '！', 0),
+            ('・', '。', 0),
+            ('・', '、', 0),
+            ('・', '」', 0),
+            ('〳', '〵', 0),
+            ('〴', '〵', 0),
+        ] {
+            for (i, level) in levels.into_iter().enumerate() {
+                assert_eq!(
+                    breaks(before, after, level),
+                    i < last,
+                    "{before}{after} {level:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn turning_off_expansion_preserves_legal_compression() {
+        let text = Sample::new("あ、「い」うえお", Kinsoku::VeryStrict);
+        let lines = text.compose(
+            6.0,
+            0.0,
+            &Options {
+                justifies: false,
+                ..options()
+            },
+        );
+        assert_eq!(units(&lines), [0..7, 7..8]);
+        assert_close(&lines[0].pens, &[0.0, 1.0, 1.75, 2.25, 3.25, 4.0, 5.0]);
+    }
+
+    #[test]
+    fn punctuation_at_line_end_matches_figures_76_to_79() {
+        for (mark, standard, jis, solid) in [
+            ('。', 2.0, 2.0, 1.5),
+            ('、', 2.0, 1.5, 1.5),
+            ('」', 2.0, 1.5, 1.5),
+            ('・', 2.0, 1.75, 2.0),
+        ] {
+            let text = Sample::new(&format!("木{mark}"), Kinsoku::VeryStrict);
+            for (line_end, width) in [
+                (LineEnd::Standard, standard),
+                (LineEnd::Jis4051, jis),
+                (LineEnd::Solid, solid),
+            ] {
+                let line = text
+                    .compose(
+                        5.0,
+                        0.0,
+                        &Options {
+                            line_end,
+                            ..options()
+                        },
+                    )
+                    .remove(0);
+                assert_close(&[line.width], &[width]);
+            }
+        }
+        let text = Sample::new("木木。木木", Kinsoku::VeryStrict);
+        for (line_end, end) in [
+            (LineEnd::Standard, 3),
+            (LineEnd::Jis4051, 1),
+            (LineEnd::Solid, 3),
+        ] {
+            let lines = text.compose(
+                2.5,
+                0.0,
+                &Options {
+                    line_end,
+                    hanging: false,
+                    ..options()
+                },
+            );
+            assert_eq!(lines[0].units.end, end, "{line_end:?}");
+            assert!(lines[0].width <= 2.5 + EPS);
+        }
+    }
+
+    #[test]
+    fn jukugo_fills_internal_room_before_using_adjacent_kana() {
+        for (counts, expected) in [
+            (vec![1, 3], vec![1.0, 1.5]),
+            (vec![3, 1], vec![1.0, 2.5]),
+            (vec![3, 2, 1], vec![1.0, 2.5, 3.5]),
+            (vec![1, 2, 3], vec![1.0, 1.5, 2.5]),
+            (vec![3, 2], vec![1.0, 2.5]),
+            (vec![2, 3], vec![1.0, 2.0]),
+            (vec![3, 3], vec![0.5, 2.0]),
+        ] {
+            let mut text = Sample::new(
+                &format!("の{}に", "木".repeat(counts.len())),
+                Kinsoku::VeryStrict,
+            );
+            text.ruby(1, counts.len(), &counts, JUKUGO_RUBY, 1);
+            let line = text.compose(20.0, 0.0, &options()).remove(0);
+            let positions: Vec<f32> = (1..=counts.len())
+                .map(|k| text.part(&line, k, text.items[k].readings.start))
+                .collect();
+            assert_close(&positions, &expected);
+            assert_close(&[line.width], &[2.0 + counts.len() as f32]);
+        }
+    }
+
+    #[test]
+    fn only_long_jukugo_bases_gain_space_in_figures_328_to_333() {
+        for (input, counts, expected) in [
+            ("花木木花", vec![3, 2], vec![1.25, 2.5]),
+            ("の木木花", vec![1, 4], vec![1.0, 2.25]),
+            ("の木木花", vec![3, 3], vec![1.125, 2.375]),
+            ("花木木の", vec![4, 2], vec![1.25, 2.5]),
+            ("花木木木花", vec![2, 3, 3], vec![1.0, 2.25, 3.75]),
+            ("花木木木花", vec![3, 2, 3], vec![1.25, 2.5, 3.75]),
+            (
+                "の木木木花",
+                vec![3, 3, 3],
+                vec![7.0 / 6.0, 2.5, 23.0 / 6.0],
+            ),
+            ("花木木木花", vec![3, 3, 3], vec![1.25, 2.75, 4.25]),
+        ] {
+            let mut text = Sample::new(input, Kinsoku::VeryStrict);
+            text.ruby(1, counts.len(), &counts, JUKUGO_RUBY, 1);
+            let line = text.compose(20.0, 0.0, &options()).remove(0);
+            let positions: Vec<f32> = (1..=counts.len())
+                .map(|k| text.part(&line, k, text.items[k].bases.start))
+                .collect();
+            assert_close(&positions, &expected);
+        }
     }
 
     #[test]
@@ -3246,7 +3761,7 @@ mod tests {
         assert!(lines.iter().all(|line| !line.audit.broken_sequence));
 
         let text = Sample::new("あ………………い", Kinsoku::VeryStrict);
-        assert_eq!(units(&text.compose(6.0, 0.0, &options)), [0..5, 5..8]);
+        assert_eq!(units(&text.compose(6.0, 0.0, &options)), [0..1, 1..7, 7..8]);
     }
 
     #[test]

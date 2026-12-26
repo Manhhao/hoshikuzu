@@ -138,6 +138,7 @@ pub struct Style {
     pub text_align_last: AlignLast,
     pub vertical_align: VerticalAlign,
     pub avoid_break_inside: bool,
+    pub break_before: bool,
     pub break_after: bool,
     pub is_border_box: bool,
     pub contains_glyphs: bool,
@@ -188,6 +189,7 @@ impl Style {
             text_align_last: AlignLast::Auto,
             vertical_align: VerticalAlign::Baseline,
             avoid_break_inside: false,
+            break_before: false,
             break_after: false,
             is_border_box: false,
             contains_glyphs: false,
@@ -403,6 +405,10 @@ impl Style {
                 vertical_align => vertical_align,
             },
             avoid_break_inside: computed.layout.break_inside != computed::BreakInside::Auto,
+            break_before: !matches!(
+                computed.layout.break_before,
+                computed::BreakAfter::Auto | computed::BreakAfter::Avoid
+            ),
             break_after: !matches!(
                 computed.layout.break_after,
                 computed::BreakAfter::Auto | computed::BreakAfter::Avoid
@@ -464,7 +470,11 @@ pub struct StyleCache {
 }
 
 impl StyleCache {
-    pub fn convert(&mut self, styled: Option<&Styled>) -> Option<Arc<Style>> {
+    pub fn convert(
+        &mut self,
+        styled: Option<&Styled>,
+        adjust: impl FnOnce(&mut Style),
+    ) -> Option<Arc<Style>> {
         let computed = &styled?.style;
         let key = Arc::as_ptr(computed) as usize;
         if let Some((_, style)) = self.styles.get(&key) {
@@ -479,7 +489,9 @@ impl StyleCache {
             .families
             .entry(Arc::as_ptr(families).cast::<()>() as usize)
             .or_insert_with(|| family_names(families));
-        let style = Arc::new(Style::new(computed, family.clone()));
+        let mut style = Style::new(computed, family.clone());
+        adjust(&mut style);
+        let style = Arc::new(style);
         self.styles.insert(key, (computed.clone(), style.clone()));
         Some(style)
     }
@@ -491,15 +503,7 @@ pub fn family_names(families: &[computed::Family]) -> Arc<[Box<str>]> {
 
 fn family_name(family: &computed::Family) -> Box<str> {
     match family {
-        computed::Family::Named(name) => {
-            let name = name.to_lowercase();
-            match name.as_str() {
-                "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "system-ui" => {
-                    format!("\"{name}\"").into()
-                }
-                _ => name.into(),
-            }
-        }
+        computed::Family::Named(name) => computed::named_family(name),
         computed::Family::Generic(name) => (*name).into(),
     }
 }

@@ -1,8 +1,9 @@
+use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use fontique::{
     Attributes, Blob, Collection, CollectionOptions, FontInfoOverride, FontWeight, QueryFamily,
-    QueryStatus, SourceCache,
+    QueryStatus, SourceCache, SourceKind,
 };
 use rustc_hash::FxHashMap;
 use skrifa::font::glyph::bitmap::Pixels;
@@ -96,16 +97,36 @@ fn family_index(data: &[u8], family: &str) -> Option<u32> {
         .map(|index| index as u32)
 }
 
-fn map_file(path: &str) -> Blob<u8> {
-    let mut files = MAPPED_FILES.lock().unwrap();
-    let file = files.get(path).and_then(Weak::upgrade).unwrap_or_else(|| {
-        let file =
-            Arc::new(unsafe { memmap2::Mmap::map(&std::fs::File::open(path).unwrap()) }.unwrap());
-        files.insert(path.to_string(), Arc::downgrade(&file));
-        file
-    });
+#[cfg(feature = "woff")]
+fn decode_woff(bytes: &[u8]) -> Option<Blob<u8>> {
+    let options = otf_fonts_woff::Options::new().max_size(64 * 1024 * 1024);
+    let sfnt = otf_fonts_woff::decode_with(bytes, &options).ok()?;
+    Some(Blob::new(Arc::new(sfnt)))
+}
 
-    Blob::new(file)
+#[cfg(feature = "books")]
+pub(crate) fn font_data(bytes: Vec<u8>) -> Option<Blob<u8>> {
+    #[cfg(feature = "woff")]
+    if otf_fonts_woff::format(&bytes).is_some() {
+        return decode_woff(&bytes);
+    }
+    skrifa::FontRef::from_index(&bytes, 0).ok()?;
+    Some(Blob::new(Arc::new(bytes)))
+}
+
+fn map_file(path: &str) -> Option<Blob<u8>> {
+    let mut files = MAPPED_FILES.lock().unwrap();
+    let file = match files.get(path).and_then(Weak::upgrade) {
+        Some(file) => file,
+        None => {
+            let file =
+                Arc::new(unsafe { memmap2::Mmap::map(&std::fs::File::open(path).ok()?).ok()? });
+            files.insert(path.to_string(), Arc::downgrade(&file));
+            file
+        }
+    };
+
+    Some(Blob::new(file))
 }
 
 pub fn outline(face: &Face, id: u32) -> Option<tiny_skia_path::Path> {
@@ -123,8 +144,21 @@ fn outline_with(face: &Face, id: u32, builder: PathBuilder) -> Option<tiny_skia_
     sink.0.finish()
 }
 
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+pub struct FontAxis {
+    pub tag: [u8; 4],
+    bits: u32,
+}
+
+impl FontAxis {
+    pub fn value(&self) -> f32 {
+        f32::from_bits(self.bits)
+    }
+}
+
 pub struct Face {
     pub bytes: FontBytes,
+    pub path: Option<Arc<Path>>,
     pub index: u32,
     pub font: Font,
     pub scaler: ScalerFont,
@@ -136,10 +170,13 @@ pub struct Face {
     pub ideographic_bottom: f32,
     pub is_emboldened: bool,
     pub weight: Option<f32>,
+    pub axes: Arc<[FontAxis]>,
     pub adjusts_ascent: bool,
     pub is_hiragino: bool,
     pub is_cjk: bool,
     pub postscript_name: Option<Box<str>>,
+    #[cfg(target_vendor = "apple")]
+    pub(crate) tracks_size: bool,
     primary_name: Box<str>,
 }
 
@@ -147,6 +184,8 @@ impl Clone for Face {
     fn clone(&self) -> Face {
         Face {
             bytes: self.bytes.clone(),
+            path: self.path.clone(),
+            axes: self.axes.clone(),
             scaler: ScalerFont::unhinted(self.font.clone(), None),
             font: self.font.clone(),
             postscript_name: self.postscript_name.clone(),
@@ -199,10 +238,26 @@ impl Face {
 type FallbackFaces = FxHashMap<(FaceId, u16, char, bool), Option<FaceId>>;
 type RecentStack = (Arc<[Box<str>]>, u16, u16);
 
+struct FontRevision(u64);
+
+impl FontRevision {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl Clone for FontRevision {
+    fn clone(&self) -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Clone)]
 pub struct Fonts {
     pub faces: Vec<Face>,
-    pub version: u32,
+    revision: FontRevision,
     stacks: Vec<Vec<FaceId>>,
     stack_weights: Vec<u16>,
     stack_faces: FxHashMap<(u16, char, bool), FaceId>,
@@ -215,15 +270,17 @@ pub struct Fonts {
     recent_stacks: [Option<RecentStack>; 4],
     recent_stack_cursor: usize,
     loaded_faces: FxHashMap<(String, u16, Option<String>), Option<FaceId>>,
-    aliases: FxHashMap<Box<str>, Vec<Box<str>>>,
     collection: Collection,
     sources: SourceCache,
     blobs: FxHashMap<u64, FontBytes>,
+    paths: FxHashMap<u64, Arc<Path>>,
+    pub(crate) instances: FxHashMap<u64, Vec<([u8; 4], f32)>>,
+    #[cfg(any(feature = "books", feature = "popup"))]
+    pub(crate) svg: crate::svg::SvgFonts,
     mincho: &'static str,
     gothic: &'static str,
-    has_system_fonts: bool,
+    pub(crate) has_system_fonts: bool,
     registered: Vec<String>,
-    added_files: Vec<(String, Option<String>)>,
 }
 
 const MIN_DESCENT: f32 = 3.0;
@@ -250,9 +307,31 @@ impl Fonts {
         fonts
     }
 
+    fn map_font(&mut self, path: &str) -> Option<Blob<u8>> {
+        let blob = map_file(path)?;
+        #[cfg(feature = "woff")]
+        if otf_fonts_woff::format(blob.as_ref()).is_some() {
+            return decode_woff(blob.as_ref());
+        }
+        self.paths.insert(blob.id(), Path::new(path).into());
+        Some(blob)
+    }
+
     pub fn add_file(&mut self, path: &str) {
-        self.added_files.push((path.to_string(), None));
-        let families = self.collection.register_fonts(map_file(path), None);
+        let Some(file) = self.map_font(path) else {
+            return;
+        };
+        self.register_file(file);
+    }
+
+    pub fn add_font_data(&mut self, data: FontBytes) {
+        self.register_file(Blob::new(data));
+    }
+
+    fn register_file(&mut self, file: Blob<u8>) {
+        #[cfg(any(feature = "books", feature = "popup"))]
+        self.svg.add(&file, None);
+        let families = self.collection.register_fonts(file, None);
         for (id, _) in families {
             if let Some(name) = self.collection.family_name(id) {
                 let name = name.to_lowercase();
@@ -261,23 +340,49 @@ impl Fonts {
         }
     }
 
+    #[cfg(feature = "books")]
+    pub(crate) fn local_family(&mut self, name: &str, weight: u16) -> Option<Box<str>> {
+        let family = name.to_lowercase();
+        self.load_face(&family, weight, None)?;
+        Some(family.into())
+    }
+
+    #[cfg(feature = "books")]
+    pub(crate) fn register_resource(&mut self, file: Blob<u8>) -> Option<Box<str>> {
+        let family = format!("-embedded-{}", file.id());
+        if self.collection.family_id(&family).is_none() {
+            let info = FontInfoOverride {
+                family_name: Some(&family),
+                ..Default::default()
+            };
+            if self.collection.register_fonts(file, Some(info)).is_empty() {
+                return None;
+            }
+        }
+        Some(family.into())
+    }
+
     pub fn add_font(&mut self, name: &str, path: &str) {
-        self.added_files
-            .push((path.to_string(), Some(name.to_string())));
+        self.add_font_instance(name, path, &[]);
+    }
+
+    pub fn add_font_instance(&mut self, name: &str, path: &str, axes: &[([u8; 4], f32)]) {
+        let Some(file) = self.map_font(path) else {
+            return;
+        };
+        if !axes.is_empty() {
+            self.instances.insert(file.id(), axes.to_vec());
+        }
+        #[cfg(any(feature = "books", feature = "popup"))]
+        self.svg.add(&file, Some(name));
         self.collection.register_fonts(
-            map_file(path),
+            file,
             Some(FontInfoOverride {
                 family_name: Some(name),
                 ..Default::default()
             }),
         );
         self.remember_family(name.to_lowercase());
-
-        self.loaded_faces
-            .retain(|(family, _, _), _| *family != name.to_lowercase());
-        self.stack_ids.clear();
-        self.recent_stacks = [None, None, None, None];
-        self.version += 1;
     }
 
     fn from_collection(
@@ -287,7 +392,7 @@ impl Fonts {
     ) -> Fonts {
         Fonts {
             faces: Vec::new(),
-            version: 0,
+            revision: FontRevision::new(),
             stacks: Vec::new(),
             stack_weights: Vec::new(),
             stack_faces: FxHashMap::default(),
@@ -300,20 +405,18 @@ impl Fonts {
             recent_stacks: [None, None, None, None],
             recent_stack_cursor: 0,
             loaded_faces: FxHashMap::default(),
-            aliases: FxHashMap::default(),
             collection,
             sources: SOURCES.clone(),
             blobs: FxHashMap::default(),
+            paths: FxHashMap::default(),
+            instances: FxHashMap::default(),
             mincho,
             gothic,
             has_system_fonts: false,
             registered: Vec::new(),
-            added_files: Vec::new(),
+            #[cfg(any(feature = "books", feature = "popup"))]
+            svg: Default::default(),
         }
-    }
-
-    pub fn added_files(&self) -> &[(String, Option<String>)] {
-        &self.added_files
     }
 
     pub fn mincho(&self) -> &'static str {
@@ -325,9 +428,23 @@ impl Fonts {
     }
 
     fn remember_family(&mut self, name: String) {
+        self.loaded_faces
+            .retain(|(family, _, _), _| *family != name);
+        self.invalidate_stacks();
         if !self.registered.contains(&name) {
             self.registered.push(name);
         }
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.0
+    }
+
+    fn invalidate_stacks(&mut self) {
+        self.stack_ids.clear();
+        self.recent_stacks = [None, None, None, None];
+        self.fallbacks.clear();
+        self.revision = FontRevision::new();
     }
 
     fn registered_face(&mut self, ch: char, is_emoji: bool, weight: u16) -> Option<FaceId> {
@@ -336,13 +453,6 @@ impl Fonts {
             let face = self.load_face(&family, weight, None)?;
             self.suits(face, ch, is_emoji).then_some(face)
         })
-    }
-
-    pub fn add_alias(&mut self, family: &str, locals: &[Box<str>]) {
-        self.aliases
-            .entry(family.into())
-            .or_insert_with(|| locals.to_vec());
-        self.recent_stacks = [None, None, None, None];
     }
 
     fn load_face(
@@ -361,7 +471,7 @@ impl Fonts {
             && self.has_system_fonts
             && let Some((path, regular_name)) = system_font(family)
         {
-            let file = map_file(&path);
+            let file = self.map_font(&path)?;
             found = family_index(file.as_ref(), family).map(|index| (file, index));
             postscript_name = postscript_name.or(Some(regular_name));
         }
@@ -370,6 +480,9 @@ impl Fonts {
             let info = self.collection.family_by_name(&font_name);
             let postscript_match = info.iter().flat_map(|info| info.fonts()).find_map(|font| {
                 let blob = font.load(Some(&mut self.sources))?;
+                if let SourceKind::Path(path) = font.source().kind() {
+                    self.paths.insert(blob.id(), path.clone());
+                }
                 let font_ref = skrifa::FontRef::from_index(blob.as_ref(), font.index()).ok()?;
                 let name = skrifa::MetadataProvider::localized_strings(
                     &font_ref,
@@ -409,12 +522,19 @@ impl Fonts {
 
         let mut found = None;
         query.matches_with(|font| {
-            found = Some((font.blob.clone(), font.index));
+            found = Some((font.blob.clone(), font.index, font.family));
             QueryStatus::Stop
         });
         drop(query);
 
-        found
+        let (blob, index, (family, position)) = found?;
+        if let Some(info) = self.collection.family(family)
+            && let Some(font) = info.fonts().get(position)
+            && let SourceKind::Path(path) = font.source().kind()
+        {
+            self.paths.insert(blob.id(), path.clone());
+        }
+        Some((blob, index))
     }
 
     fn add_face(
@@ -425,28 +545,53 @@ impl Fonts {
         weight: u16,
         postscript_name: Option<String>,
     ) -> Option<FaceId> {
+        let id = FaceId::try_from(self.faces.len()).ok()?;
         let bytes = self
             .blobs
             .entry(blob.id())
             .or_insert_with(|| Arc::new(blob.clone()))
             .clone();
+        #[cfg(target_vendor = "apple")]
+        let (index, tracks_size) = if self.has_system_fonts {
+            platform::static_tracking((*bytes).as_ref(), index, postscript_name.as_deref(), weight)
+        } else {
+            (index, false)
+        };
         let font = Font::new(bytes.clone(), index)?;
 
-        let variable_weight = font
+        let settings = self
+            .instances
+            .get(&blob.id())
+            .map_or(&[][..], Vec::as_slice);
+        let axes: Arc<[FontAxis]> = font
             .axes()
-            .get_by_tag(Tag::new(b"wght"))
-            .map(|axis| (weight as f32).clamp(axis.min_value(), axis.max_value()));
-        let (font, face_weight) = match variable_weight {
-            Some(face_weight) => (
-                font.instance_builder()
-                    .variations([("wght", face_weight)])
-                    .build(),
-                face_weight,
-            ),
-            None => {
-                let face_weight = font.default_attributes().weight.value();
-                (font, face_weight)
-            }
+            .iter()
+            .filter_map(|axis| {
+                let tag = axis.tag().into_bytes();
+                let value = settings
+                    .iter()
+                    .find(|(key, value)| *key == tag && value.is_finite())
+                    .map(|(_, value)| *value)
+                    .or_else(|| (tag == *b"wght").then_some(weight as f32))?;
+                let value = value.clamp(axis.min_value(), axis.max_value());
+                Some(FontAxis {
+                    tag,
+                    bits: value.to_bits(),
+                })
+            })
+            .collect();
+        let variable_weight = axes
+            .iter()
+            .find(|axis| axis.tag == *b"wght")
+            .map(FontAxis::value);
+        let face_weight =
+            variable_weight.unwrap_or_else(|| font.default_attributes().weight.value());
+        let font = if axes.is_empty() {
+            font
+        } else {
+            font.instance_builder()
+                .variations(axes.iter().map(|axis| (Tag::new(&axis.tag), axis.value())))
+                .build()
         };
 
         let metrics = font.metrics();
@@ -470,6 +615,7 @@ impl Fonts {
             .into_boxed_str();
 
         self.faces.push(Face {
+            path: self.paths.get(&blob.id()).cloned(),
             bytes,
             index,
             scaler: ScalerFont::unhinted(font.clone(), None),
@@ -483,6 +629,9 @@ impl Fonts {
             ideographic_bottom,
             is_emboldened: weight >= 600 && face_weight < 600.0,
             weight: variable_weight,
+            #[cfg(target_vendor = "apple")]
+            tracks_size,
+            axes,
             adjusts_ascent,
             is_hiragino,
             is_cjk,
@@ -491,7 +640,7 @@ impl Fonts {
             font,
         });
 
-        Some(self.faces.len() as FaceId - 1)
+        Some(id)
     }
 
     pub(crate) fn stack_id_arc(&mut self, family: &Arc<[Box<str>]>, weight: u16) -> u16 {
@@ -525,10 +674,7 @@ impl Fonts {
                     names.extend([SYSTEM_UI.to_string(), self.gothic.to_string()])
                 }
                 "monospace" => names.push(MONOSPACE.to_string()),
-                other => match self.aliases.get(other) {
-                    Some(locals) => names.extend(locals.iter().map(|local| local.to_lowercase())),
-                    None => names.push(other.to_string()),
-                },
+                other => names.push(other.to_string()),
             }
         }
         let mut faces = Vec::new();
@@ -542,6 +688,16 @@ impl Fonts {
         if faces.is_empty() {
             let mincho = self.mincho;
             faces.extend(self.load_face(mincho, weight, None));
+        }
+
+        if faces.is_empty()
+            && self.has_system_fonts
+            && let Some((family, postscript_name)) = system_fallback(self.mincho, weight, "A", None)
+        {
+            faces.extend(self.load_face(&family.to_lowercase(), weight, postscript_name));
+        }
+        if faces.is_empty() && !self.faces.is_empty() {
+            faces.push(0);
         }
 
         self.stacks.push(faces);
@@ -673,25 +829,25 @@ impl Fonts {
                 } else {
                     ch.encode_utf8(&mut text_bytes)
                 };
-                let found = system_fallback(&primary_name, weight, text, locale).and_then(
-                    |(family, postscript_name)| {
+                let found = self
+                    .has_system_fonts
+                    .then(|| system_fallback(&primary_name, weight, text, locale))
+                    .flatten()
+                    .and_then(|(family, postscript_name)| {
                         self.load_face(&family.to_lowercase(), weight, postscript_name)
-                    },
-                );
+                    });
                 let found = found
                     .filter(|&face| self.suits(face, ch, is_emoji))
                     .or_else(|| {
-                        cascade_families(&primary_name, ch, locale)
+                        self.has_system_fonts
+                            .then(|| cascade_families(&primary_name, ch, locale))?
                             .iter()
                             .find_map(|family| {
                                 let face = self.load_face(&family.to_lowercase(), weight, None)?;
                                 self.suits(face, ch, is_emoji).then_some(face)
                             })
-                    });
-                let found = match self.has_system_fonts {
-                    true => found,
-                    false => found.or_else(|| self.registered_face(ch, is_emoji, weight)),
-                };
+                    })
+                    .or_else(|| self.registered_face(ch, is_emoji, weight));
 
                 self.fallbacks
                     .entry(locale_key.into())
@@ -704,7 +860,9 @@ impl Fonts {
         match found {
             Some(face) => face,
             None if is_emoji => self.face_for(stack, ch, false, locale),
-            None => first,
+            None => platform::fallback_character(ch)
+                .map(|base| self.face_for(stack, base, false, locale))
+                .unwrap_or(first),
         }
     }
 }

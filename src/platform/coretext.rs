@@ -9,9 +9,9 @@ use objc2_core_foundation::{
 use objc2_core_text::{
     CTFont, CTFontDescriptor, CTFontOrientation, CTGlyphInfo, CTLine, CTRun, CTTypesetter,
     kCTFontAttributeName, kCTFontFeatureSettingsAttribute, kCTFontOpenTypeFeatureTag,
-    kCTFontOpenTypeFeatureValue, kCTFontURLAttribute, kCTGlyphInfoAttributeName,
-    kCTKernAttributeName, kCTLanguageAttributeName, kCTTypesetterOptionForcedEmbeddingLevel,
-    kCTVerticalFormsAttributeName,
+    kCTFontOpenTypeFeatureValue, kCTFontOpticalSizeAttribute, kCTFontURLAttribute,
+    kCTGlyphInfoAttributeName, kCTKernAttributeName, kCTLanguageAttributeName,
+    kCTTypesetterOptionForcedEmbeddingLevel, kCTVerticalFormsAttributeName,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use skrifa::raw::TableProvider;
@@ -320,6 +320,52 @@ unsafe fn with_features(descriptor: CFTypeRef, numeric: FontVariantNumeric) -> C
     }
 }
 
+pub(crate) fn static_tracking(
+    data: &[u8],
+    index: u32,
+    name: Option<&str>,
+    weight: u16,
+) -> (u32, bool) {
+    let Ok(face) = FontRef::from_index(data, index) else {
+        return (index, false);
+    };
+    if face.table_data(Tag::new(b"trak")).is_none() || face.table_data(Tag::new(b"fvar")).is_some()
+    {
+        return (index, false);
+    }
+    let Some(name) = name else {
+        return (index, weight != 400);
+    };
+    for (index, face) in
+        (0..).map_while(|i| FontRef::from_index(data, i).ok().map(|face| (i, face)))
+    {
+        if skrifa::MetadataProvider::localized_strings(&face, StringId::POSTSCRIPT_NAME)
+            .english_or_first()
+            .is_some_and(|s| s.to_string() == name)
+        {
+            let tracks = face
+                .os2()
+                .is_ok_and(|os2| os2.us_weight_class() > weight.max(400));
+            return (index, tracks);
+        }
+    }
+    (index, false)
+}
+
+unsafe fn with_optical_size(descriptor: CFTypeRef, size: f32) -> CFTypeRef {
+    let size = CFNumber::new_f64(size as f64);
+    let attributes = CFDictionary::from_slices(
+        &[unsafe { kCTFontOpticalSizeAttribute }],
+        &[size.as_ref() as &CFType],
+    );
+    unsafe {
+        let copy =
+            CTFontDescriptorCreateCopyWithAttributes(descriptor, (&raw const *attributes).cast());
+        CFRelease(descriptor);
+        copy
+    }
+}
+
 unsafe fn descriptor(face: &Face) -> CFTypeRef {
     unsafe {
         let bytes = (*face.bytes).as_ref();
@@ -330,7 +376,7 @@ unsafe fn descriptor(face: &Face) -> CFTypeRef {
             kCFAllocatorNull,
         );
         let array = CTFontManagerCreateFontDescriptorsFromData(data);
-        let descriptor = match &face.postscript_name {
+        let mut descriptor = match &face.postscript_name {
             None if (face.index as isize) < CFArrayGetCount(array) => {
                 CFRetain(CFArrayGetValueAtIndex(array, face.index as isize))
             }
@@ -351,17 +397,15 @@ unsafe fn descriptor(face: &Face) -> CFTypeRef {
         CFRelease(array);
         CFRelease(data);
 
-        match face.weight {
-            Some(weight) => {
-                let number = CFNumberCreate(null(), 3, &u32::from_be_bytes(*b"wght"));
-                let copy =
-                    CTFontDescriptorCreateCopyWithVariation(descriptor, number, weight as f64);
-                CFRelease(number);
-                CFRelease(descriptor);
-                copy
-            }
-            None => descriptor,
+        for axis in &*face.axes {
+            let number = CFNumberCreate(null(), 3, &u32::from_be_bytes(axis.tag));
+            let copy =
+                CTFontDescriptorCreateCopyWithVariation(descriptor, number, axis.value() as f64);
+            CFRelease(number);
+            CFRelease(descriptor);
+            descriptor = copy;
         }
+        descriptor
     }
 }
 
@@ -369,8 +413,9 @@ type FontDataKey = (usize, usize);
 type FontKey = (
     FontDataKey,
     u32,
-    u32,
+    Arc<[crate::font::FontAxis]>,
     Option<Box<str>>,
+    bool,
     u32,
     FontVariantNumeric,
 );
@@ -421,8 +466,9 @@ fn font_key_for(face: &Face, size: f32, numeric: FontVariantNumeric) -> FontKey 
     (
         font_data_key(&face.bytes),
         face.index,
-        face.weight.unwrap_or_default().to_bits(),
+        face.axes.clone(),
         face.postscript_name.clone(),
+        face.tracks_size,
         size.to_bits(),
         numeric,
     )
@@ -435,7 +481,10 @@ fn font(face: &Face, size: f32, numeric: FontVariantNumeric) -> Arc<CachedFont> 
     }
 
     let created = unsafe {
-        let descriptor = with_features(descriptor(face), numeric);
+        let mut descriptor = with_features(descriptor(face), numeric);
+        if face.tracks_size {
+            descriptor = with_optical_size(descriptor, size);
+        }
         let font = CTFontCreateWithFontDescriptor(descriptor, size as f64, null());
         CFRelease(descriptor);
 
@@ -581,6 +630,7 @@ fn cache_upright_forms(runs: &[TextRun], upright: &[usize], upright_fonts: &[Fon
         .iter()
         .zip(&texts)
         .map(|((_, _, run), text)| TextRun {
+            locale: run.locale,
             face: run.face,
             face_id: run.face_id,
             size: run.size,
@@ -831,6 +881,7 @@ fn pair_kerning_width(
     kerns: bool,
 ) -> f64 {
     let run = TextRun {
+        locale: None,
         face,
         face_id,
         size: face.upem,
@@ -875,6 +926,7 @@ fn pair_kerning(face: &Face, face_id: FaceId, pair: &str, glyphs: &[u32]) -> f32
     let kerned = pair_kerning_width(face, face_id, pair, glyphs, true);
     let solid = if glyphs.len() == 2 {
         let run = TextRun {
+            locale: None,
             face,
             face_id,
             size: face.upem,
@@ -1791,6 +1843,7 @@ impl FontShaping {
         pair: &str,
         vertical: bool,
         glyphs: Option<[u32; 2]>,
+        locale: Option<&str>,
     ) -> f32 {
         let filter = self
             .kern_filters
@@ -1805,6 +1858,7 @@ impl FontShaping {
         }
 
         let run = TextRun {
+            locale,
             face,
             face_id,
             size: face.upem,
@@ -1839,6 +1893,7 @@ impl FontShaping {
                     .entry((face_id, size.to_bits(), glyph.0))
                     .or_insert_with(|| {
                         let run = TextRun {
+                            locale: None,
                             face,
                             face_id,
                             size,

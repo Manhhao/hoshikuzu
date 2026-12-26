@@ -15,7 +15,9 @@ use crate::platform::FontShaping;
 use crate::settings::{Reduction, Settings};
 use crate::shape::{Glyph, Role, ShapedParagraph, Shaper, Stretch, Unit, opportunities};
 use crate::stats::{Stage, Stats};
-use crate::style::{Align, AlignLast, HEIGHT, Length, MAX_WIDTH, Marker, Style, WIDTH};
+use crate::style::{
+    Align, AlignLast, HEIGHT, Length, MAX_WIDTH, Marker, READER_TEXT, Style, WIDTH,
+};
 pub use crate::tree::fit_image;
 use crate::tree::{
     AtomKind, BlockBox, BoxKind, Child, OBJECT_REPLACEMENT, Paragraph, Tree, TreeImage,
@@ -71,6 +73,7 @@ pub struct Piece {
     pub end: f32,
     pub starts_page: bool,
     pub keeps_with_next: bool,
+    pub is_blank: bool,
     pub overflow: f32,
     pub room: f32,
 }
@@ -487,6 +490,7 @@ impl FormattingContext {
             end,
             starts_page,
             keeps_with_next: false,
+            is_blank: false,
             overflow: 0.0,
             room: 0.0,
         });
@@ -546,6 +550,13 @@ impl FormattingContext {
 
     fn keep_together(&mut self, first: usize, start: f32) {
         let (piece, last) = (self.pieces[first], self.pieces[self.pieces.len() - 1]);
+        if self.pieces[first + 1..]
+            .iter()
+            .any(|piece| piece.starts_page)
+        {
+            return;
+        }
+        let is_blank = self.pieces[first..].iter().all(|piece| piece.is_blank);
         self.pieces.truncate(first);
 
         let overflow = (piece.overflow - (piece.start - start)).max(0.0);
@@ -554,6 +565,7 @@ impl FormattingContext {
             end: self.cursor,
             starts_page: piece.starts_page,
             keeps_with_next: piece.keeps_with_next,
+            is_blank,
             overflow,
             room: last.room + self.cursor - last.end,
         });
@@ -979,7 +991,9 @@ fn contain(image: &TreeImage, x: f32, y: f32, width: f32, height: f32) -> (f32, 
 }
 
 fn find_image(node: &BlockBox, tree: &Tree) -> Option<(Arc<Style>, u32, u32)> {
-    if let BoxKind::Image(index) = node.kind {
+    if let BoxKind::Image(index) = node.kind
+        && !tree.images[index as usize].is_inline()
+    {
         return Some((node.style.clone(), index, node.element));
     }
 
@@ -990,9 +1004,11 @@ fn find_image(node: &BlockBox, tree: &Tree) -> Option<(Arc<Style>, u32, u32)> {
                 .atoms
                 .iter()
                 .find_map(|atom| match &atom.kind {
-                    AtomKind::Image(index) => Some((atom.style.clone(), *index, atom.element)),
+                    AtomKind::Image(index) if !tree.images[*index as usize].is_inline() => {
+                        Some((atom.style.clone(), *index, atom.element))
+                    }
                     AtomKind::Block(block) => find_image(block, tree),
-                    AtomKind::Outside(_) => None,
+                    AtomKind::Image(_) | AtomKind::Outside(_) => None,
                 })
         }
     })
@@ -1009,6 +1025,7 @@ impl LayoutPass<'_> {
     ) {
         let style = &*node.style;
         let axes = axes(context.vertical);
+        context.starts_page |= style.break_before;
 
         if let BoxKind::Image(index) = node.kind {
             return self.lay_out_image(context, node, index, area);
@@ -1385,6 +1402,17 @@ impl LayoutPass<'_> {
         context.boxes[open_block.index].block_size = block_size;
 
         let rects = context.box_rects(style, placed, block_size, axes);
+        if rects
+            .iter()
+            .any(|r| r.color[3] != 0 || r.color == READER_TEXT)
+        {
+            if context.pieces.len() == open_block.pieces && block_size > 0.0 {
+                context.push_piece(placed.block_start, context.cursor);
+            }
+            for piece in &mut context.pieces[open_block.pieces..] {
+                piece.is_blank = false;
+            }
+        }
         context
             .flow
             .rects
@@ -1940,10 +1968,12 @@ impl LayoutPass<'_> {
             );
 
             context.flow.lines.push(line);
+            let is_blank = context.marker.is_none() && line_units.iter().all(|u| u.is_hard_break);
             context.place_marker(area.inline_start, baseline);
             context.push_piece(context.cursor, context.cursor + over + under);
 
             let piece = context.pieces.last_mut().unwrap();
+            piece.is_blank = is_blank;
             (piece.overflow, piece.room) = (overflow, piece.end - atoms_end);
             context.inline_end = context.inline_end.max(extent);
             context.cursor += over + under;
@@ -2023,16 +2053,20 @@ impl LayoutPass<'_> {
             );
             let options = Options {
                 kinsoku: settings.kinsoku,
+                line_end: settings.line_end,
                 is_books_reduction: settings.reduction == Reduction::Books,
                 hanging: settings.hanging,
                 bracket: settings.bracket,
                 overhang: settings.overhang,
+                ruby_distribution: settings.ruby_distribution,
+                ruby_edge: settings.ruby_edge,
+                jukugo: settings.jukugo,
                 mono_ruby: if vertical {
                     settings.mono_ruby
                 } else {
                     MonoRuby::Nakatsuki
                 },
-                justifies: true,
+                justifies: settings.expand_lines,
                 justifies_last: block.text_align_last == AlignLast::Justify,
             };
             let items = std::mem::take(&mut self.jlreq.items);
@@ -2884,6 +2918,12 @@ fn lay_out_area(
     };
 
     shaper.is_jlreq = settings.is_jlreq();
+    shaper.split_pairs = match settings.kinsoku {
+        jlreq::Kinsoku::Newspaper | jlreq::Kinsoku::Loose if shaper.is_jlreq => {
+            Some(settings.kinsoku)
+        }
+        _ => None,
+    };
     let timer = Stats::start();
     if FontShaping::SHAPES_IN_BATCHES {
         shaper.vertical = vertical_writing;
@@ -2929,10 +2969,10 @@ fn lay_out_area(
         return engine.into_single_page(Flow::default(), origin, 0.0);
     };
 
-    if let (true, Some((style, index, element))) = (
-        tree.is_image_page && !settings.continuous_mode,
-        find_image(root, tree),
-    ) {
+    if tree.is_image_page
+        && !settings.continuous_mode
+        && let Some((style, index, element)) = find_image(root, tree)
+    {
         let flow = engine.lay_out_image_page(&style, index, element, (side, top));
         return engine.into_single_page(flow, origin, capacity);
     }
@@ -3129,26 +3169,34 @@ fn paginate(
         pieces
     };
 
+    let mut has_content = false;
     for (k, piece) in breakable.iter().enumerate() {
         let page = *pages.last().unwrap();
         let limit = page + fill + allowance;
         let overflows = |piece: &Piece| piece.end > limit + 0.01;
 
-        if piece.start > page + 0.01 && (piece.starts_page || overflows(piece)) {
-            let (start, next_allowance) = page_start(piece.start, piece);
-            pages.push(start);
-            allowance = next_allowance;
-        } else if piece.keeps_with_next
-            && piece.start > page + 0.01
+        let breaks_group = piece.keeps_with_next
             && (k == 0 || !pieces[k - 1].keeps_with_next)
-            && let Some(next) = pieces[k..].iter().find(|later| !later.keeps_with_next)
-            && !next.starts_page
-            && overflows(next)
+            && pieces[k..]
+                .iter()
+                .find(|later| !later.keeps_with_next)
+                .is_some_and(|next| !next.starts_page && overflows(next));
+        if piece.start > page + 0.01
+            && ((k > 0 && piece.starts_page) || overflows(piece) || breaks_group)
         {
             let (start, next_allowance) = page_start(piece.start, piece);
-            pages.push(start);
+            if has_content {
+                pages.push(start);
+            } else {
+                *pages.last_mut().unwrap() = start;
+            }
             allowance = next_allowance;
+            has_content = false;
         }
+        has_content |= !piece.is_blank;
+    }
+    if !has_content && pages.len() > 1 {
+        pages.pop();
     }
 
     pages

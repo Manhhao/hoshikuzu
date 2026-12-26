@@ -8,24 +8,24 @@ mod entry;
 pub use entry::PopupDocument;
 #[cfg(not(feature = "tools"))]
 pub(crate) use entry::PopupDocument;
-pub use entry::{PopupAction, PopupEntry};
+pub use entry::{MiningButton, PopupAction, PopupEntry};
 pub use layout::{ElementHit, PopupScan, TextHit, popup_shaper};
 #[cfg(feature = "tools")]
 pub mod layout;
 #[cfg(not(feature = "tools"))]
 pub(crate) mod layout;
 pub mod mining;
+pub mod record;
 pub mod render;
-mod svg;
 mod taffy_style;
 #[cfg(feature = "tools")]
 pub mod tools;
 
+pub use crate::svg::render_usvg;
 pub use build::{
     CollapseMode, Frequency, FrequencyEntry, GlossaryEntry, KanjiEntry, KanjiResult, LookupResult,
     Pitch, PitchEntry, PitchPosition, PopupSettings, TransformGroup, image_size,
 };
-pub use svg::render_usvg;
 
 use std::cell::Cell;
 use std::sync::{Arc, OnceLock};
@@ -45,10 +45,11 @@ use css::types::Display;
 #[cfg(any(test, feature = "tools"))]
 pub use css::serialize::computed_value;
 
+pub const E_INK_CSS: &str = include_str!("eink.css");
+
 pub struct PopupDefaults {
     pub family: String,
     pub kanji_family: String,
-    pub size: f32,
     pub dark: bool,
     pub compact_glossaries: bool,
 }
@@ -189,6 +190,11 @@ impl Popup {
             .map(|css| Arc::new(Sheet::parse(css)))
             .collect();
         self.settings = settings;
+    }
+
+    pub fn add_base_css(&mut self, css: &str) {
+        self.base_sheets
+            .push((Origin::Author, Arc::new(Sheet::parse(css))));
     }
 
     pub fn add_dictionary_css(&mut self, name: &str, css: &str) {
@@ -418,6 +424,7 @@ impl Popup {
             styles: Vec::new(),
             container_sizes: FxHashMap::default(),
             asks_containers: false,
+            layout_end: None,
         }
     }
 }
@@ -524,11 +531,22 @@ impl PopupDocument {
         self.toggled.push(row);
     }
 
+    fn is_collapsed_image(&self, element: usize) -> bool {
+        let html = self.dom.nodes[0].first_child.unwrap();
+        let is_compact = self.attribute(html, "data-glossary-layout-mode") == Some("compact");
+        self.attribute(element, "data-collapsed") == Some("true")
+            || (is_compact && self.attribute(element, "data-collapsible") == Some("true"))
+    }
+
     pub fn toggle(&mut self, popup: &Popup, element: usize) {
         if self.tag(element) == "details" {
             self.toggle_details(popup, element);
         } else if self.has_class(element, "frequency-toggle") {
             self.toggle_frequencies(popup, element);
+        } else if self.is_collapsed_image(element) {
+            let open = (!self.dom.has_attribute(element, "data-expanded")).then_some("true");
+            self.set_attribute(popup, element, "data-expanded", open);
+            self.toggled.push(element);
         }
     }
 
@@ -755,6 +773,12 @@ impl PopupDocument {
         (0..self.dom.nodes.len()).filter(move |&id| self.has_class(id, class))
     }
 
+    fn after_first_open_dictionary(&self) -> Option<usize> {
+        self.elements_with_class("glossary-group")
+            .skip_while(|&group| !self.dom.has_attribute(group, "open"))
+            .nth(1)
+    }
+
     pub fn restyle(&mut self, popup: &Popup) {
         let mut cascade = Cascade::new(&popup.rules, popup.device, &self.container_sizes);
         self.styles = cascade.style_dom(&self.dom);
@@ -904,7 +928,6 @@ mod tests {
         PopupDefaults {
             family: "\"Hiragino Sans\", \"Hiragino Kaku Gothic ProN\", Arial, \"Noto Sans JP\", \"Noto Sans CJK JP\", \"Meiryo\", sans-serif".into(),
             kanji_family: String::new(),
-            size: 14.0,
             dark: false,
             compact_glossaries: true,
         }
@@ -925,7 +948,11 @@ mod tests {
         assert_eq!(svg(r#"width="1em" stroke-width="2""#), Some((300.0, 150.0)));
         assert_eq!(svg(r#"width="100%" height="10""#), Some((300.0, 10.0)));
 
-        for format in [image::ImageFormat::Png, image::ImageFormat::Gif] {
+        for format in [
+            image::ImageFormat::Png,
+            image::ImageFormat::Gif,
+            image::ImageFormat::Bmp,
+        ] {
             let mut bytes = Vec::new();
             image::RgbaImage::new(7, 3)
                 .write_to(&mut std::io::Cursor::new(&mut bytes), format)
@@ -1187,5 +1214,19 @@ mod tests {
             [1, 2, 3, 255]
         );
         assert!(entry_document.set_hover(&popup, None));
+    }
+
+    #[test]
+    fn alternate_deinflections_have_separate_tag_rows() {
+        let popup = Popup::new((360.0, 500.0), 2.0, &defaults());
+        let entry = serde_json::from_str(
+            r#"{"deinflectionTraceRows":[[{"name":"A"},{"name":"B"}],[{"name":"C"}]]}"#,
+        )
+        .unwrap();
+        let document = popup.styled_entry(&entry, 0, 360.0);
+        let tags: Vec<_> = document.elements_with_class("deinflection-tag").collect();
+        assert_eq!(tags.len(), 3);
+        assert_eq!(document.parent(tags[0]), document.parent(tags[1]));
+        assert_ne!(document.parent(tags[0]), document.parent(tags[2]));
     }
 }

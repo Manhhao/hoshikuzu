@@ -14,6 +14,8 @@ pub mod font;
 pub mod geom;
 pub mod layout;
 pub mod paint;
+#[cfg(any(feature = "books", feature = "popup"))]
+mod pictures;
 #[cfg(feature = "tools")]
 pub mod platform;
 #[cfg(not(feature = "tools"))]
@@ -33,6 +35,8 @@ pub mod style;
 #[cfg(not(feature = "tools"))]
 #[cfg_attr(not(feature = "books"), allow(dead_code))]
 mod style;
+#[cfg(any(feature = "books", feature = "popup"))]
+mod svg;
 #[cfg(feature = "tools")]
 pub mod tree;
 #[cfg(not(feature = "tools"))]

@@ -6,11 +6,23 @@ pub fn read_image_size(mut reader: impl Read) -> Option<(u32, u32)> {
 
     match start.get(..4)? {
         [0x89, b'P', b'N', b'G'] => Some((big_endian(&start, 16, 4)?, big_endian(&start, 20, 4)?)),
+        [b'B', b'M', ..] => bitmap_size(&start),
         [b'G', b'I', b'F', b'8'] => {
             Some((little_endian(&start, 6, 2)?, little_endian(&start, 8, 2)?))
         }
         [0xff, 0xd8, ..] => jpeg_size(start[2..].chain(reader)),
         [b'R', b'I', b'F', b'F'] if start.get(8..12)? == b"WEBP" => webp_size(&start),
+        _ if start.get(4..8) == Some(b"ftyp") => {
+            reader.read_to_end(&mut start).ok()?;
+            crate::platform::pixel_size(&start)
+        }
+        _ if crate::svg::svg_prefix(&start) => {
+            reader.read_to_end(&mut start).ok()?;
+            let doc = crate::svg::document(&start)?;
+            let root = doc.root_element();
+            let (width, height) = crate::tree::svg_size(root).unwrap_or((300.0, 150.0));
+            Some((width.ceil() as u32, height.ceil() as u32))
+        }
         _ => None,
     }
 }
@@ -32,6 +44,20 @@ fn little_endian(bytes: &[u8], at: usize, length: usize) -> Option<u32> {
             .rev()
             .fold(0, |value, &byte| value << 8 | byte as u32),
     )
+}
+
+fn bitmap_size(start: &[u8]) -> Option<(u32, u32)> {
+    let (width, height) = match little_endian(start, 14, 4)? {
+        12 => (little_endian(start, 18, 2)?, little_endian(start, 20, 2)?),
+        40.. => {
+            let width = little_endian(start, 18, 4)?;
+            let height = little_endian(start, 22, 4)? as i32;
+            (width, height.unsigned_abs())
+        }
+        _ => return None,
+    };
+    let valid = 1..=i32::MAX as u32;
+    (valid.contains(&width) && valid.contains(&height)).then_some((width, height))
 }
 
 fn webp_size(start: &[u8]) -> Option<(u32, u32)> {
@@ -94,12 +120,33 @@ mod tests {
     use super::read_image_size;
 
     #[test]
+    fn svg_dimensions_come_from_the_root_after_the_prolog() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="37" height="21"/>"#;
+        for prefix in [
+            "",
+            "<!DOCTYPE svg>",
+            "<!DOCTYPE svg SYSTEM 'unused.dtd'>",
+            "\u{feff}                                ",
+        ] {
+            assert_eq!(
+                read_image_size(format!("{prefix}{svg}").as_bytes()),
+                Some((37, 21))
+            );
+        }
+        assert_eq!(
+            read_image_size(format!("<html>{svg}</html>").as_bytes()),
+            None
+        );
+    }
+
+    #[test]
     fn image_sizes_match_the_decoder() {
         let image = RgbImage::new(37, 21);
         for format in [
             ImageFormat::Png,
             ImageFormat::Jpeg,
             ImageFormat::Gif,
+            ImageFormat::Bmp,
             ImageFormat::WebP,
         ] {
             let mut bytes = Cursor::new(Vec::new());

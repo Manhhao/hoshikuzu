@@ -25,8 +25,8 @@ pub fn display(input: Display) -> taffy::Display {
     }
 }
 
-pub fn resolve_calc_value(calc: *const (), parent_size: f32) -> f32 {
-    unsafe { &*(calc as *const LengthPercentage) }.resolve(parent_size)
+pub fn resolve_calc_value(calc: taffy::CalcHandle, parent_size: f32) -> f32 {
+    unsafe { &*(calc.ptr() as *const LengthPercentage) }.resolve(parent_size)
 }
 
 pub fn length_percentage(value: &LengthPercentage) -> taffy::LengthPercentage {
@@ -35,7 +35,9 @@ pub fn length_percentage(value: &LengthPercentage) -> taffy::LengthPercentage {
         Some(percentage) if value.length == 0.0 => {
             taffy::LengthPercentage::percent(percentage / 100.0)
         }
-        Some(_) => taffy::LengthPercentage::calc(value as *const LengthPercentage as *const ()),
+        Some(_) => taffy::LengthPercentage::calc(taffy::CalcHandle::from_ptr(
+            value as *const LengthPercentage as *const (),
+        )),
     }
 }
 

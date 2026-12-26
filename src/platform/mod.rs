@@ -1,14 +1,22 @@
+#[cfg(target_os = "android")]
+pub mod android;
 #[cfg(target_vendor = "apple")]
 pub mod coretext;
 #[cfg(windows)]
 pub mod directwrite;
 #[cfg(not(target_vendor = "apple"))]
 mod harfrust;
-#[cfg(not(any(target_vendor = "apple", windows)))]
+#[cfg(not(any(target_vendor = "apple", windows, target_os = "android")))]
 mod other;
 #[cfg(windows)]
 pub mod wic;
 
+#[cfg(target_os = "android")]
+pub use android::{
+    ADJUSTED_ASCENT_FAMILIES, FONT_DIRECTORIES, GOTHIC, LATIN_FAMILIES, MINCHO, MONOSPACE,
+    PRIMARY_NAME_ID, SYSTEM_UI, cascade_families, cjk_families, decode_image, outline, pixel_size,
+    postscript_family, system_fallback, system_font, system_raster,
+};
 #[cfg(target_vendor = "apple")]
 pub use coretext::{
     ADJUSTED_ASCENT_FAMILIES, FONT_DIRECTORIES, FontShaping, GOTHIC, LATIN_FAMILIES, MINCHO,
@@ -23,7 +31,7 @@ pub use directwrite::{
 };
 #[cfg(not(target_vendor = "apple"))]
 pub use harfrust::FontShaping;
-#[cfg(not(any(target_vendor = "apple", windows)))]
+#[cfg(not(any(target_vendor = "apple", windows, target_os = "android")))]
 pub use other::{
     ADJUSTED_ASCENT_FAMILIES, FONT_DIRECTORIES, GOTHIC, LATIN_FAMILIES, MINCHO, MONOSPACE,
     PRIMARY_NAME_ID, SYSTEM_UI, decode_image, pixel_size, system_fallback, system_raster,
@@ -34,6 +42,17 @@ pub use wic::{decode_image, pixel_size};
 use crate::css::types::FontVariantNumeric;
 use crate::font::{Face, FaceId};
 
+#[cfg(not(target_vendor = "apple"))]
+pub(crate) use harfrust::fallback_character;
+
+#[cfg(target_vendor = "apple")]
+pub(crate) fn fallback_character(_: char) -> Option<char> {
+    None
+}
+
+#[cfg(target_vendor = "apple")]
+pub(crate) use coretext::static_tracking;
+
 pub type ShapedGlyph = (u32, u32, [f32; 4]);
 
 #[derive(Clone, Copy)]
@@ -43,33 +62,35 @@ pub struct TextRun<'a> {
     #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
     pub size: f32,
     pub text: &'a str,
+    #[cfg_attr(target_vendor = "apple", allow(dead_code))]
+    pub locale: Option<&'a str>,
     pub is_vertical: bool,
     pub is_right_to_left: bool,
     pub kerns: bool,
     pub numeric: FontVariantNumeric,
 }
 
-#[cfg(not(any(target_vendor = "apple", windows)))]
+#[cfg(not(any(target_vendor = "apple", windows, target_os = "android")))]
 pub fn postscript_family(_: &str) -> Option<String> {
     None
 }
 
-#[cfg(not(any(target_vendor = "apple", windows)))]
+#[cfg(not(any(target_vendor = "apple", windows, target_os = "android")))]
 pub fn system_font(_: &str) -> Option<(String, String)> {
     None
 }
 
-#[cfg(not(any(target_vendor = "apple", windows)))]
+#[cfg(not(any(target_vendor = "apple", windows, target_os = "android")))]
 pub fn cascade_families(_: &str, _: char, _: Option<&str>) -> Vec<String> {
     Vec::new()
 }
 
-#[cfg(not(any(target_vendor = "apple", windows)))]
+#[cfg(not(any(target_vendor = "apple", windows, target_os = "android")))]
 pub fn cjk_families(_: &str) -> Option<(&'static str, &'static str)> {
     None
 }
 
-#[cfg(not(any(target_vendor = "apple", windows)))]
+#[cfg(not(any(target_vendor = "apple", windows, target_os = "android")))]
 pub fn outline(_: &Face, _: u32) -> Option<tiny_skia_path::Path> {
     None
 }

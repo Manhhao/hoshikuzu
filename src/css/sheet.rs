@@ -413,7 +413,7 @@ pub struct Rule {
 pub struct Sheet {
     pub rules: Vec<Rule>,
     pub imports: Vec<String>,
-    pub font_faces: Vec<(Box<str>, Vec<Box<str>>)>,
+    pub font_faces: Vec<FontFace>,
 }
 
 pub struct SourceDeclaration<'a> {
@@ -493,7 +493,7 @@ struct Body<'a> {
     text: &'a str,
     rules: &'a mut Vec<Rule>,
     imports: &'a mut Vec<String>,
-    font_faces: &'a mut Vec<(Box<str>, Vec<Box<str>>)>,
+    font_faces: &'a mut Vec<FontFace>,
     parsed: &'a mut ParsedDeclarations,
     adjust: Option<&'a mut dyn FnMut(RuleSource)>,
     source: Option<&'a mut SourceRanges>,
@@ -594,10 +594,8 @@ impl<'i> AtRuleParser<'i> for Body<'_> {
             Prelude::Media(query) => media.push(query),
             Prelude::Container(query) => containers.push(query),
             Prelude::FontFace => {
-                let start = input.position();
-                while input.next().is_ok() {}
                 if self.is_top_level() {
-                    self.font_faces.extend(font_face(input.slice_from(start)));
+                    self.font_faces.extend(font_face(input));
                 }
                 return Ok(());
             }
@@ -852,28 +850,76 @@ fn starts_line(before: &str) -> bool {
     }
 }
 
-fn font_face(body: &str) -> Option<(Box<str>, Vec<Box<str>>)> {
-    let mut family = None;
-    let mut locals = Vec::new();
-    for (name, value) in body.split(';').filter_map(|declaration| {
-        let (name, value) = declaration.split_once(':')?;
-        Some((name.trim(), value.trim()))
-    }) {
-        if name.eq_ignore_ascii_case("font-family") {
-            family = Some(
-                value
-                    .trim_matches(['"', '\''])
-                    .to_ascii_lowercase()
-                    .into_boxed_str(),
-            );
-        } else if name.eq_ignore_ascii_case("src") {
-            let mut rest = value;
-            while let Some(start) = rest.find("local(") {
-                rest = &rest[start + 6..];
-                let end = rest.find(')').unwrap_or(rest.len());
-                locals.push(rest[..end].trim().trim_matches(['"', '\'']).into());
-            }
-        }
+#[derive(Debug, PartialEq)]
+pub enum FontSource {
+    Local(Box<str>),
+    Url(Box<str>),
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct FontFace {
+    pub family: Box<str>,
+    pub sources: Vec<FontSource>,
+    pub weight: Option<u16>,
+    pub italic: bool,
+}
+
+fn absolute_weight(input: &mut Parser) -> Result<u16, ParseError<()>> {
+    let context = super::values::Context::detached();
+    let weight =
+        super::types::parse_font_weight(input, &context).map_err(|_| ParseError::custom(()))?;
+    if weight < 1.0 {
+        return Err(ParseError::custom(()));
     }
-    Some((family?, locals))
+    Ok(weight.round() as u16)
+}
+
+fn face_family(input: &mut Parser) -> Result<Box<str>, ParseError<()>> {
+    let context = super::values::Context::detached();
+    let families =
+        super::types::parse_font_family(input, &context).map_err(|_| ParseError::custom(()))?;
+    match &*families {
+        [super::types::Family::Named(name)] => Ok(super::types::named_family(name)),
+        _ => Err(ParseError::custom(())),
+    }
+}
+
+fn font_name(input: &mut Parser) -> Result<Box<str>, ParseError<()>> {
+    if let Ok(name) = input.try_parse(|input| input.expect_string().cloned()) {
+        return Ok(name.as_ref().into());
+    }
+    let mut name = input.expect_ident()?.to_string();
+    while !input.is_exhausted() {
+        name.push(' ');
+        name.push_str(input.expect_ident()?);
+    }
+    Ok(name.into())
+}
+
+fn font_source(input: &mut Parser) -> Result<FontSource, ParseError<()>> {
+    if let Ok(url) = input.try_parse(Parser::expect_url) {
+        while input.next().is_ok() {}
+        return Ok(FontSource::Url(url.as_ref().into()));
+    }
+    input.expect_function_matching("local")?;
+    input.parse_nested_block(font_name).map(FontSource::Local)
+}
+
+fn font_face(input: &mut Parser) -> Option<FontFace> {
+    let mut face = FontFace::default();
+    while !input.is_exhausted() {
+        let _ = input.parse_until_after(Delimiter::Semicolon, |value| -> Result<(), ParseError<()>> {
+            let key = value.expect_ident_cloned()?;
+            value.expect_colon()?;
+            match_ignore_ascii_case! { &key,
+                "font-family" => face.family = value.parse_entirely(face_family)?,
+                "src" => face.sources = value.parse_comma_separated_ignoring_errors(font_source),
+                "font-weight" => face.weight = Some(value.parse_entirely(absolute_weight)?),
+                "font-style" => face.italic = !value.expect_ident()?.eq_ignore_ascii_case("normal"),
+                _ => {}
+            }
+            Ok(())
+        });
+    }
+    (!face.family.is_empty() && !face.sources.is_empty()).then_some(face)
 }

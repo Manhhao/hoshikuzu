@@ -882,6 +882,15 @@ pub const GENERIC_FAMILIES: [&str; 14] = [
     "-webkit-standard",
 ];
 
+pub(crate) fn named_family(name: &str) -> Box<str> {
+    let name = name.to_lowercase();
+    if GENERIC_FAMILIES.contains(&name.as_str()) {
+        format!("\"{name}\"").into()
+    } else {
+        name.into()
+    }
+}
+
 pub fn parse_container_name<'i>(
     input: &mut Parser<'i>,
     _: &Context,
