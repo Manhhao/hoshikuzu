@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
+use std::sync::Mutex;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tiny_skia_path::PathBuilder;
@@ -706,27 +707,24 @@ pub fn system_fallback(
         let system = system.as_ref()?;
 
         let text: Vec<u16> = text.encode_utf16().collect();
-        let locale: Vec<u16> = format!("{}\0", locale.unwrap_or("ja-JP"))
-            .encode_utf16()
-            .collect();
-        let source: IDWriteTextAnalysisSource = TextAnalysisSource {
-            text: &text,
-            locale: &locale,
-        }
-        .into();
-        let (mut length, mut font, mut scale) = (0, None, 1.0);
+        let text_len = text.len() as u32;
         let primary_name = if text.last() == Some(&0xFE0F) {
             "Segoe UI Emoji"
         } else {
             primary_name
         };
+        let locale: Vec<u16> = format!("{}\0", locale.unwrap_or("ja-JP"))
+            .encode_utf16()
+            .collect();
+        let source: IDWriteTextAnalysisSource = TextAnalysisSource { text, locale }.into();
+        let (mut length, mut font, mut scale) = (0, None, 1.0);
 
         system
             .fallback
             .MapCharacters(
                 &source,
                 0,
-                text.len() as u32,
+                text_len,
                 &system.collection,
                 &HSTRING::from(primary_name),
                 DWRITE_FONT_WEIGHT(weight as i32),
@@ -827,7 +825,7 @@ pub fn cjk_families(lang: &str) -> Option<(&'static str, &'static str)> {
 }
 
 #[windows_core::implement(ID2D1SimplifiedGeometrySink)]
-struct OutlineSink(RefCell<PathBuilder>);
+struct OutlineSink(Mutex<PathBuilder>);
 
 impl ID2D1SimplifiedGeometrySink_Impl for OutlineSink_Impl {
     fn SetFillMode(&self, _: D2D1_FILL_MODE) {}
@@ -835,35 +833,38 @@ impl ID2D1SimplifiedGeometrySink_Impl for OutlineSink_Impl {
     fn SetSegmentFlags(&self, _: D2D1_PATH_SEGMENT) {}
 
     fn BeginFigure(&self, start_point: &Vector2, _: D2D1_FIGURE_BEGIN) {
-        self.0.borrow_mut().move_to(start_point.X, -start_point.Y);
+        self.0
+            .lock()
+            .unwrap()
+            .move_to(start_point.x, -start_point.y);
     }
 
     fn AddLines(&self, points: *const Vector2, points_count: u32) {
         let points = unsafe { std::slice::from_raw_parts(points, points_count as usize) };
-        let mut builder = self.0.borrow_mut();
+        let mut builder = self.0.lock().unwrap();
         for point in points {
-            builder.line_to(point.X, -point.Y);
+            builder.line_to(point.x, -point.y);
         }
     }
 
     fn AddBeziers(&self, beziers: *const D2D1_BEZIER_SEGMENT, beziers_count: u32) {
         let beziers = unsafe { std::slice::from_raw_parts(beziers, beziers_count as usize) };
-        let mut builder = self.0.borrow_mut();
+        let mut builder = self.0.lock().unwrap();
         for bezier in beziers {
             builder.cubic_to(
-                bezier.point1.X,
-                -bezier.point1.Y,
-                bezier.point2.X,
-                -bezier.point2.Y,
-                bezier.point3.X,
-                -bezier.point3.Y,
+                bezier.point1.x,
+                -bezier.point1.y,
+                bezier.point2.x,
+                -bezier.point2.y,
+                bezier.point3.x,
+                -bezier.point3.y,
             );
         }
     }
 
     fn EndFigure(&self, figure_end: D2D1_FIGURE_END) {
         if figure_end == D2D1_FIGURE_END_CLOSED {
-            self.0.borrow_mut().close();
+            self.0.lock().unwrap().close();
         }
     }
 
@@ -913,26 +914,26 @@ pub fn outline(face: &Face, id: u32) -> Option<tiny_skia_path::Path> {
             .ok()?;
 
         let glyph = id as u16;
-        let sink_impl = OutlineSink(RefCell::new(PathBuilder::new()));
+        let sink_impl = OutlineSink(Mutex::new(PathBuilder::new()));
         let sink: ID2D1SimplifiedGeometrySink = sink_impl.into();
         dwrite_face
             .GetGlyphRunOutline(face.upem, &glyph, None, None, 1, false, false, &sink)
             .ok()?;
         let sink_impl: &OutlineSink = windows_core::AsImpl::as_impl(&sink);
-        let builder = std::mem::take(&mut *sink_impl.0.borrow_mut());
+        let builder = std::mem::take(&mut *sink_impl.0.lock().unwrap());
 
         builder.finish()
     })
 }
 
 #[windows::core::implement(windows::Win32::Graphics::DirectWrite::IDWriteTextAnalysisSource)]
-struct TextAnalysisSource<'a> {
-    text: &'a [u16],
-    locale: &'a [u16],
+struct TextAnalysisSource {
+    text: Vec<u16>,
+    locale: Vec<u16>,
 }
 
 impl windows::Win32::Graphics::DirectWrite::IDWriteTextAnalysisSource_Impl
-    for TextAnalysisSource_Impl<'_>
+    for TextAnalysisSource_Impl
 {
     fn GetTextAtPosition(
         &self,

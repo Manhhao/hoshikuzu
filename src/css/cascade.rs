@@ -345,7 +345,7 @@ impl Rules {
                     &entry.selector,
                     0,
                     Some(&entry.hashes),
-                    &target,
+                    target,
                     &mut context,
                 )
                 && rule
@@ -452,7 +452,7 @@ impl Rules {
                             &entry.selector,
                             0,
                             Some(&entry.hashes),
-                            &target,
+                            target,
                             &mut context,
                         )
                         && rule.containers.iter().all(|query| matches_container(query))

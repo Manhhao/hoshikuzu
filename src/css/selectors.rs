@@ -2,7 +2,7 @@ use std::borrow::Borrow;
 use std::fmt;
 use std::ptr::NonNull;
 
-use cssparser::{CowRcStr, ParseError, Parser as CssParser, ToCss, serialize_identifier};
+use cssparser::{ParseError, Parser as CssParser, ToCss, serialize_identifier};
 use precomputed_hash::PrecomputedHash;
 use selectors::attr::{AttrSelectorOperation, CaseSensitivity, NamespaceConstraint};
 use selectors::bloom::BloomFilter;
@@ -160,9 +160,9 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
 
     fn parse_non_ts_pseudo_class(
         &self,
-        name: CowRcStr<'i>,
+        name: &str,
     ) -> Result<PseudoClass, ParseError<SelectorParseErrorKind>> {
-        Ok(cssparser::match_ignore_ascii_case! { &name,
+        Ok(cssparser::match_ignore_ascii_case! { name,
             "hover" => PseudoClass::Hover,
             "active" => PseudoClass::Active,
             "focus" => PseudoClass::Focus,
@@ -178,7 +178,7 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
 
     fn parse_non_ts_functional_pseudo_class(
         &self,
-        name: CowRcStr<'i>,
+        name: &str,
         parser: &mut CssParser<'i>,
         _: bool,
     ) -> Result<PseudoClass, ParseError<SelectorParseErrorKind>> {
@@ -194,9 +194,9 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
 
     fn parse_pseudo_element(
         &self,
-        name: CowRcStr<'i>,
+        name: &str,
     ) -> Result<PseudoElement, ParseError<SelectorParseErrorKind>> {
-        Ok(cssparser::match_ignore_ascii_case! { &name,
+        Ok(cssparser::match_ignore_ascii_case! { name,
             "before" => PseudoElement::Before,
             "after" => PseudoElement::After,
             "marker" => PseudoElement::Marker,
@@ -261,7 +261,7 @@ impl<'a> SelectorsElement for DomElement<'a> {
     type Impl = Impl;
 
     fn opaque(&self) -> OpaqueElement {
-        OpaqueElement::from_non_null_ptr(NonNull::new((self.node.id + 1) as *mut ()).unwrap())
+        OpaqueElement::from_ptr(NonNull::new((self.node.id + 1) as *mut ()).unwrap())
     }
 
     fn parent_element(&self) -> Option<DomElement<'a>> {

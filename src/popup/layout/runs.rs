@@ -2291,7 +2291,7 @@ impl<'a> BoxTree<'a> {
                     break layout;
                 };
                 let inset_at = |top: f32, bottom: f32, clear: Clear| {
-                    let slot = block_context.find_content_slot(top, clear, None);
+                    let slot = block_context.find_content_slot(top, 0.0, clear, None);
 
                     if slot.y < bottom {
                         LineInset {
@@ -2323,17 +2323,19 @@ impl<'a> BoxTree<'a> {
                 {
                     let line = &layout.flow.lines[n];
                     let word = first_word_width(line);
-                    let mut slot = block_context.find_content_slot(line.top, Clear::None, None);
+                    let mut slot =
+                        block_context.find_content_slot(line.top, 0.0, Clear::None, None);
                     while slot.width < word - 1.0 / 64.0
                         && let Some(segment) = slot.segment_id
                     {
                         slot = match block_context.find_content_slot(
                             line.top,
+                            0.0,
                             Clear::None,
                             Some(segment),
                         ) {
                             next if next.segment_id.is_some() => next,
-                            _ => block_context.find_content_slot(line.top, Clear::Both, None),
+                            _ => block_context.find_content_slot(line.top, 0.0, Clear::Both, None),
                         };
                     }
 

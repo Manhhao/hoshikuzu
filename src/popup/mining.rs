@@ -446,7 +446,7 @@ impl<'a> Mining<'a> {
                 let target = DomElement::new(node);
                 let mut css: String = RULES
                     .iter()
-                    .filter(|(list, _)| matches_selector_list(list, &target, &mut context))
+                    .filter(|(list, _)| matches_selector_list(list, target, &mut context))
                     .map(|(_, css)| css.as_str())
                     .collect();
                 css.push_str(&inline_style(element.attribute("style").unwrap_or("")));

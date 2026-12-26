@@ -1676,7 +1676,7 @@ impl LayoutPartialTree for BoxTree<'_> {
         }
     }
 
-    fn resolve_calc_value(&self, val: *const (), basis: f32) -> f32 {
+    fn resolve_calc_value(&self, val: taffy::CalcHandle, basis: f32) -> f32 {
         resolve_calc_value(val, basis)
     }
 
@@ -1711,7 +1711,7 @@ impl LayoutContainingBlock for BoxTree<'_> {
 }
 
 impl CacheTree for BoxTree<'_> {
-    fn cache_get(&mut self, node: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
+    fn cache_get(&self, node: NodeId, input: &LayoutInput) -> Option<LayoutOutput> {
         self.items[usize::from(node)].cache.get(input)
     }
 
