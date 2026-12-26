@@ -839,7 +839,8 @@ impl Fonts {
                 let found = found
                     .filter(|&face| self.suits(face, ch, is_emoji))
                     .or_else(|| {
-                        cascade_families(&primary_name, ch, locale)
+                        self.has_system_fonts
+                            .then(|| cascade_families(&primary_name, ch, locale))?
                             .iter()
                             .find_map(|family| {
                                 let face = self.load_face(&family.to_lowercase(), weight, None)?;
