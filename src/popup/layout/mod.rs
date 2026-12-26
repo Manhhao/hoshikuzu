@@ -1,5 +1,6 @@
 mod query;
 mod runs;
+mod scroll;
 mod table;
 
 use std::cell::RefCell;
@@ -43,6 +44,7 @@ pub use query::{ElementHit, PopupScan, SelectableText, TextHit};
 use runs::{
     ElementOrigin, ListMarker, ParsedRun, RunCache, RunPiece, generic_families, truncate_lengths,
 };
+pub use scroll::TermScroll;
 use table::TableMetrics;
 
 fn union_into(slot: &mut Option<Rect>, rect: Rect) {
@@ -146,6 +148,7 @@ pub struct PopupLayout {
     pub(crate) bullets: Vec<(usize, Rect, String)>,
     nested_in: Vec<Option<(usize, usize)>>,
     shaped: FxHashMap<RunId, Vec<Option<ShapedParagraph>>>,
+    pub(crate) term_scroll: Option<TermScroll>,
     pub(crate) stats: Stats,
 }
 
@@ -2102,7 +2105,11 @@ pub fn lay_out_again(
     shaper: &mut Shaper,
     previous: &mut PopupLayout,
 ) -> PopupLayout {
-    lay_out_shaped(document, popup, shaper, take_shaped(previous), true)
+    let mut layout = lay_out_shaped(document, popup, shaper, take_shaped(previous), true);
+    if let Some(scroll) = previous.term_scroll {
+        layout.scroll_term(scroll.offset);
+    }
+    layout
 }
 
 fn take_shaped(layout: &mut PopupLayout) -> FxHashMap<RunId, Vec<Option<ShapedParagraph>>> {
@@ -2187,6 +2194,7 @@ fn lay_out_shaped(
         inline_pieces: Vec::new(),
         bullets: Vec::new(),
         nested_in: Vec::new(),
+        term_scroll: None,
         shaped: FxHashMap::default(),
         stats: std::mem::take(&mut box_tree.stats),
     };
@@ -2274,6 +2282,7 @@ fn lay_out_shaped(
             p => p,
         })
         .collect();
+    layout.term_scroll = layout.find_term_scroll(document);
     layout.stats.stop(Stage::Paint, timer);
     layout.shaped = box_tree.shaped;
     RUN_CACHE.set(Some(box_tree.cache));

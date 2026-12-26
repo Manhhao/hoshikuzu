@@ -83,6 +83,8 @@ pub struct HoshikuzuPopupCommand {
     pub path: HoshikuzuText,
     pub clip: HoshikuzuRect,
     pub pixelated: bool,
+    pub scroll_offset: f32,
+    pub max_scroll_offset: f32,
 }
 
 impl Default for HoshikuzuPopupCommand {
@@ -103,6 +105,8 @@ impl Default for HoshikuzuPopupCommand {
             path: text_out(None),
             clip: HoshikuzuRect::default(),
             pixelated: false,
+            scroll_offset: 0.0,
+            max_scroll_offset: 0.0,
         }
     }
 }
@@ -482,6 +486,16 @@ pub unsafe extern "C" fn hoshikuzu_popup_entry_commands(
 ) -> *const HoshikuzuPopupCommand {
     unsafe { *count = entry.recorded.commands.len() };
     entry.recorded.commands.as_ptr()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn hoshikuzu_popup_entry_scroll_term(entry: &mut HoshikuzuPopupEntry, offset: f32) {
+    entry.content.scroll_term(offset);
+    for command in &mut entry.recorded.commands {
+        if command.max_scroll_offset > 0.0 {
+            command.scroll_offset = offset.clamp(0.0, command.max_scroll_offset);
+        }
+    }
 }
 
 #[unsafe(no_mangle)]

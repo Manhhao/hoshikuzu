@@ -5,6 +5,7 @@ use crate::paint::GlyphRaster;
 use crate::popup::commands::{
     Bullet, Command, Files, Fill, Segment, group_end, needs_picture, split_clip,
 };
+use crate::popup::layout::TermScroll;
 use crate::popup::render::{self, Painter, Picture};
 use crate::shape::Shaper;
 
@@ -192,13 +193,25 @@ impl Recorder<'_> {
         });
     }
 
-    fn record_clip(&mut self, rect: Rect, radii: [f32; 4], commands: &[Command]) {
-        self.commands.push(HoshikuzuPopupCommand {
+    fn record_clip(
+        &mut self,
+        rect: Rect,
+        radii: [f32; 4],
+        scroll: Option<TermScroll>,
+        commands: &[Command],
+    ) {
+        let mut clip = HoshikuzuPopupCommand {
             kind: HoshikuzuPopupCommandKind::PushClip,
             rect: rect_out(rect),
             radii,
             ..HoshikuzuPopupCommand::default()
-        });
+        };
+        if let Some(scroll) = scroll {
+            clip.scroll_offset = scroll.offset;
+            clip.max_scroll_offset = scroll.max_offset;
+        }
+
+        self.commands.push(clip);
         self.record_commands(commands);
         self.commands.push(HoshikuzuPopupCommand {
             kind: HoshikuzuPopupCommandKind::PopClip,
@@ -254,19 +267,20 @@ impl Recorder<'_> {
 
             match &commands[k] {
                 command if needs_picture(command) => self.record_as_picture(group),
-                Command::PushClip { rect, radii }
-                    if radii.iter().all(|radius| radius.0 == radius.1) =>
-                {
-                    self.record_clip(
-                        *rect,
-                        radii.map(|radius| radius.0),
-                        &group[1..group.len() - 1],
-                    )
-                }
+                Command::PushClip {
+                    rect,
+                    radii,
+                    scroll,
+                } if radii.iter().all(|radius| radius.0 == radius.1) => self.record_clip(
+                    *rect,
+                    radii.map(|radius| radius.0),
+                    *scroll,
+                    &group[1..group.len() - 1],
+                ),
                 Command::PushClip { .. } => {
                     let (bands, corners) = split_clip(group, self.scale);
                     for band in bands {
-                        self.record_clip(band, [0.0; 4], &group[1..group.len() - 1]);
+                        self.record_clip(band, [0.0; 4], None, &group[1..group.len() - 1]);
                     }
                     for corner in corners {
                         let picture = self.painter.corner_picture(group, corner);

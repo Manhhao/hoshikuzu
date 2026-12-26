@@ -37,10 +37,10 @@ impl PopupLayout {
     }
 
     pub fn hit_at(&self, document: &PopupDocument, x: f32, y: f32) -> Option<ElementHit> {
-        let mut inside_clips = vec![true];
+        let mut inside_clips = vec![(true, x)];
         let mut found = None;
         for op in &self.paint {
-            let is_inside_clips = *inside_clips.last().unwrap();
+            let (is_inside_clips, x) = *inside_clips.last().unwrap();
 
             match *op {
                 Paint::Box(id, rect, _, _)
@@ -60,9 +60,10 @@ impl PopupLayout {
                         text: None,
                     })
                 }
-                Paint::PushLayer(..) => inside_clips.push(is_inside_clips),
-                Paint::PushClip(_, rect) => {
-                    inside_clips.push(is_inside_clips && rect.contains(x, y))
+                Paint::PushLayer(..) => inside_clips.push((is_inside_clips, x)),
+                Paint::PushClip(id, rect) => {
+                    let offset = self.term_scroll_of(id).map_or(0.0, |scroll| scroll.offset);
+                    inside_clips.push((is_inside_clips && rect.contains(x, y), x + offset))
                 }
                 Paint::Pop => {
                     inside_clips.pop();
@@ -151,9 +152,14 @@ impl PopupLayout {
         )
     }
 
+    fn scrolled_run_origin(&self, run: usize) -> (f32, f32) {
+        let (x, y) = self.run_origin(run);
+        (x - self.run_scroll_offset(run), y)
+    }
+
     pub fn scan(&self, hit: &TextHit) -> PopupScan {
         let laid_run = &self.runs[hit.run].1;
-        let (dx, dy) = self.run_origin(hit.run);
+        let (dx, dy) = self.scrolled_run_origin(hit.run);
         let first = laid_run.index().rects(hit.range.clone()).into_iter().next();
         let rect = first.map_or(Rect::default(), |(_, rect)| Rect {
             x: rect.x + dx,
@@ -179,7 +185,7 @@ impl PopupLayout {
     }
 
     pub fn rects(&self, run: usize, range: std::ops::Range<u32>) -> Vec<Rect> {
-        let (dx, dy) = self.run_origin(run);
+        let (dx, dy) = self.scrolled_run_origin(run);
         self.runs[run]
             .1
             .index()
@@ -340,7 +346,7 @@ impl PopupLayout {
         let (_, (run, range, start)) =
             distances.min_by(|(a, _), (b, _)| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))?;
 
-        let (x0, y0) = self.run_origin(*run);
+        let (x0, y0) = self.scrolled_run_origin(*run);
         let caret = self.runs[*run].1.index().caret_at(0, x - x0, y - y0)?;
         let offset = caret.offset.clamp(range.start, range.end);
 
