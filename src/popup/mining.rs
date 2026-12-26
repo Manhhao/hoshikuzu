@@ -19,6 +19,12 @@ const VOID_ELEMENTS: &[&str] = &[
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
     "wbr",
 ];
+const GLOSSARY_OPEN: &str = "<div style=\"text-align: left;\" class=\"yomitan-glossary\"><ol>";
+const GLOSSARY_CLOSE: &str = "</ol></div>";
+
+pub(super) fn wrap_glossary(list: &str) -> String {
+    format!("{GLOSSARY_OPEN}{list}{GLOSSARY_CLOSE}")
+}
 const COMPACT_GLOSSARIES: &str = r#"ul[data-sc-content="glossary"] > li:not(:first-child)::before {
   white-space: pre-wrap;
   content: ' | ';
@@ -257,10 +263,10 @@ impl<'a> Mining<'a> {
         }
     }
 
-    pub fn glossary_fields(
+    fn glossary_items<'b>(
         &self,
-        glossaries: &[GlossaryEntry],
-    ) -> (String, Vec<(String, String)>, Vec<DictionaryMedia>) {
+        glossaries: &'b [GlossaryEntry],
+    ) -> (Vec<&'b str>, Vec<(&'b str, String)>, Vec<DictionaryMedia>) {
         let mut media = CardMedia {
             enabled: self.collects_media,
             files: Vec::new(),
@@ -290,25 +296,50 @@ impl<'a> Mining<'a> {
                 (*dictionary, html)
             })
             .collect();
-        let wrap = |only: Option<&str>| {
-            let list: String = items
-                .iter()
-                .filter(|(dictionary, _)| only.is_none_or(|only| only == *dictionary))
-                .map(|(_, html)| html.as_str())
-                .collect();
-            format!(
-                "<div style=\"text-align: left;\" class=\"yomitan-glossary\"><ol>{list}</ol></div>"
-            )
-        };
 
-        (
-            wrap(None),
-            names
-                .iter()
-                .map(|name| (name.to_string(), wrap(Some(name))))
-                .collect(),
-            media.files,
-        )
+        (names, items, media.files)
+    }
+
+    #[cfg(feature = "anki")]
+    pub(super) fn glossary_groups(
+        &self,
+        glossaries: &[GlossaryEntry],
+    ) -> (Vec<(String, String)>, Vec<DictionaryMedia>) {
+        let (names, items, media) = self.glossary_items(glossaries);
+        let groups = names
+            .iter()
+            .map(|name| {
+                let list: String = items
+                    .iter()
+                    .filter(|(dictionary, _)| dictionary == name)
+                    .map(|(_, html)| html.as_str())
+                    .collect();
+                (name.to_string(), list)
+            })
+            .collect();
+
+        (groups, media)
+    }
+
+    pub fn glossary_fields(
+        &self,
+        glossaries: &[GlossaryEntry],
+    ) -> (String, Vec<(String, String)>, Vec<DictionaryMedia>) {
+        let (names, items, media) = self.glossary_items(glossaries);
+        let all: String = items.iter().map(|(_, html)| html.as_str()).collect();
+        let single = names
+            .iter()
+            .map(|name| {
+                let list: String = items
+                    .iter()
+                    .filter(|(dictionary, _)| dictionary == name)
+                    .map(|(_, html)| html.as_str())
+                    .collect();
+                (name.to_string(), wrap_glossary(&list))
+            })
+            .collect();
+
+        (wrap_glossary(&all), single, media)
     }
 
     fn glossary(&self, dictionary: &str, content: &Value, media: &mut CardMedia) -> String {

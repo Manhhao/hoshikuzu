@@ -131,9 +131,6 @@ fn entities(text: &str, destination: Destination) -> Cow<'_, str> {
                 '>' => out.push_str("&gt;"),
                 '"' => out.push_str("&quot;"),
                 '\'' => out.push_str("&apos;"),
-                '\n' => out.push_str("&#10;"),
-                '\r' => out.push_str("&#13;"),
-                '\t' => out.push_str("&#9;"),
                 _ => out.push(ch),
             }
         } else {

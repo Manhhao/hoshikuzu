@@ -236,8 +236,9 @@ impl PopupEntry {
         else {
             return false;
         };
-        let select = self.selected_summary() != Some(label) && self.dictionary(label).is_some();
-        self.select_summary(popup, shaper, select.then_some(label))
+        let previous = self.selected_summary();
+        let select = previous != Some(label) && self.dictionary(label).is_some();
+        self.select_summary(popup, shaper, previous, select.then_some(label))
     }
 
     pub fn set_selected_dictionary(
@@ -250,11 +251,16 @@ impl PopupEntry {
             (0..self.document.dom.nodes.len())
                 .find(|&id| self.document.tag(id) == "summary" && self.dictionary(id) == Some(name))
         });
-        self.select_summary(popup, shaper, label)
+        self.select_summary(popup, shaper, self.selected_summary(), label)
     }
 
-    fn select_summary(&mut self, popup: &Popup, shaper: &mut Shaper, label: Option<usize>) -> bool {
-        let previous = self.selected_summary();
+    fn select_summary(
+        &mut self,
+        popup: &Popup,
+        shaper: &mut Shaper,
+        previous: Option<usize>,
+        label: Option<usize>,
+    ) -> bool {
         if label == previous {
             return false;
         }

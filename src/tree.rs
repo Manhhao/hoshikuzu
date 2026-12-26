@@ -143,7 +143,6 @@ pub struct BlockBox {
 #[derive(Debug)]
 pub struct TreeImage {
     pub path: String,
-    pub alt: Option<Box<str>>,
     pub embedded: Option<Box<[u8]>>,
     pub offset: u32,
     pub width: f32,
@@ -935,7 +934,6 @@ impl<'a, 's, N: DocumentNode<'s>> TreeBuilder<'a, N> {
         let mut image = TreeImage {
             path,
             embedded,
-            alt: node.attribute("alt").map(Box::from),
             offset: self.tree.text.len() as u32,
             width,
             height,

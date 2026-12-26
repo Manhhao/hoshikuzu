@@ -1918,7 +1918,6 @@ impl<'a> ParagraphComposer<'a> {
         if self.measure(&(from..to + 1), false).1 <= length + EPS
             || (from < to
                 && self.hangable(to)
-                && self.breakable_after(to)
                 && self.measure(&(from..to), false).1 <= length + EPS)
         {
             return None;

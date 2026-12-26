@@ -5,7 +5,7 @@ use super::build::{
     downstep_positions, is_mora_pitch_high, kana_morae, pitch_pattern, segment_furigana,
 };
 use super::commands::Files;
-use super::mining::{DictionaryMedia, Mining};
+use super::mining::{DictionaryMedia, Mining, wrap_glossary};
 use super::{FrequencyEntry, LookupResult, PitchPosition};
 
 fn pitch_position_text(position: &PitchPosition) -> String {
@@ -131,9 +131,6 @@ fn frequency_harmonic_rank(frequencies: &[FrequencyEntry]) -> String {
     ((values.len() as f64 / values.iter().map(|value| 1.0 / value).sum::<f64>()).floor() as u64)
         .to_string()
 }
-
-const GLOSSARY_OPEN: &str = "<div style=\"text-align: left;\" class=\"yomitan-glossary\"><ol>";
-const GLOSSARY_CLOSE: &str = "</ol></div>";
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -269,19 +266,23 @@ pub fn card_content(card: Card, files: Option<&dyn Files>) -> CardContent {
         })
         .collect();
 
-    let (_, single_glossaries, media) = Mining::new(
+    let (groups, media) = Mining::new(
         &card.styles,
         card.collects_media,
         card.compact_glossaries,
         1.0,
         files,
     )
-    .glossary_fields(&entry.glossaries);
-    let glossary = single_glossaries
+    .glossary_groups(&entry.glossaries);
+    let glossary = groups
         .iter()
         .filter(|(name, _)| !card.excluded_dictionaries.contains(name))
-        .map(|(_, html)| &html[GLOSSARY_OPEN.len()..html.len() - GLOSSARY_CLOSE.len()])
+        .map(|(_, html)| html.as_str())
         .collect::<String>();
+    let single_glossaries = groups
+        .into_iter()
+        .map(|(name, html)| (name, wrap_glossary(&html)))
+        .collect();
 
     let positions = pitch_positions(entry);
     let positions_html = positions.iter().map(|position| format!("<li><span style=\"display:inline;\"><span>[</span><span>{}</span><span>]</span></span></li>", pitch_position_text(position))).collect::<String>();
@@ -302,7 +303,7 @@ pub fn card_content(card: Card, files: Option<&dyn Files>) -> CardContent {
     CardContent {
         frequencies: construct_frequency_html(entry),
         frequency_harmonic_rank: frequency_harmonic_rank(&entry.frequencies),
-        glossary: format!("{GLOSSARY_OPEN}{glossary}{GLOSSARY_CLOSE}"),
+        glossary: wrap_glossary(&glossary),
         pitch_accent_positions: if positions.is_empty() {
             String::new()
         } else {
@@ -319,7 +320,7 @@ pub fn card_content(card: Card, files: Option<&dyn Files>) -> CardContent {
         matched: entry.matched.clone(),
         furigana,
         furigana_plain,
-        single_glossaries: single_glossaries.into_iter().collect(),
+        single_glossaries,
         media,
         mined: card.mined,
     }
@@ -876,14 +877,8 @@ mod tests {
             r#"<li data-dictionary="M"><i>(M)</i> 本</li>"#,
             r#"<li data-dictionary="M">本</li>"#,
         );
-        assert_eq!(
-            glossary,
-            format!("{GLOSSARY_OPEN}{japanese}{monolingual}</ol></div>")
-        );
-        assert_eq!(
-            single_glossaries[1].1,
-            format!("{GLOSSARY_OPEN}{monolingual}</ol></div>")
-        );
+        assert_eq!(glossary, wrap_glossary(&format!("{japanese}{monolingual}")));
+        assert_eq!(single_glossaries[1].1, wrap_glossary(monolingual));
     }
 
     #[test]
