@@ -1132,6 +1132,15 @@ impl Reader {
         self.neighbors.push(laid_spine_item);
     }
 
+    fn picture_scroll(&self, item: &LaidSpineItem, picture: &LaidPicture) -> f32 {
+        let start = if self.settings.vertical_writing {
+            self.size.0 - picture.x - picture.width
+        } else {
+            picture.y
+        };
+        start - item.layout.origin
+    }
+
     fn illustration_locations<'a>(
         &'a self,
         item: &'a LaidSpineItem,
@@ -1141,17 +1150,12 @@ impl Reader {
             if image.is_inline() {
                 return None;
             }
-            let start = if self.settings.vertical_writing {
-                self.size.0 - picture.x - picture.width
-            } else {
-                picture.y
-            };
             Some(IllustrationLocation {
                 image: picture.image,
                 path: image.path.clone(),
                 counted: item.counts.count_before(image.offset),
                 page: item.layout.page_of_picture(picture, &self.settings),
-                scroll: start - item.layout.origin,
+                scroll: self.picture_scroll(item, picture),
             })
         })
     }
@@ -1166,34 +1170,58 @@ impl Reader {
         }
     }
 
-    fn illustration(&self, spine: usize, image: u32) -> Option<IllustrationLocation> {
-        self.illustration_locations(self.laid_spine_item_in(spine)?)
-            .find(|location| location.image == image)
+    fn illustration_position(&self, item: &LaidSpineItem, image: u32) -> Option<(usize, f32)> {
+        if item.tree.image(image)?.is_inline() {
+            return None;
+        }
+        let picture = item
+            .pictures()
+            .iter()
+            .find(|picture| picture.image == image)?;
+        Some((
+            item.layout.page_of_picture(picture, &self.settings),
+            self.picture_scroll(item, picture),
+        ))
     }
 
     pub fn page_of_image(&self, image: u32) -> Option<usize> {
-        Some(self.illustration(self.spine_index, image)?.page)
+        Some(self.illustration_position(&self.laid_spine_item, image)?.0)
     }
 
     pub fn scroll_offset_of_image(&self, image: u32) -> Option<f32> {
-        Some(self.illustration(self.spine_index, image)?.scroll)
+        Some(self.illustration_position(&self.laid_spine_item, image)?.1)
     }
 
     pub fn show_image(&mut self, spine: usize, image: u32) -> bool {
-        if spine != self.spine_index {
-            self.lay_out_neighbor(spine);
-        }
-        let Some(location) = self.illustration(spine, image) else {
+        if spine >= self.spine.len() {
             return false;
+        }
+        if spine != self.spine_index {
+            self.wait_for_layout(spine);
+        }
+
+        let (page, scroll) = match self.laid_spine_item_in(spine) {
+            Some(item) => match self.illustration_position(item, image) {
+                Some(position) => position,
+                None => return false,
+            },
+            None => {
+                let item = self.lay_out_spine_item(spine);
+                let Some(position) = self.illustration_position(&item, image) else {
+                    return false;
+                };
+                self.adopt(item);
+                position
+            }
         };
 
         if self.settings.continuous_mode {
             if spine != self.spine_index {
                 self.enter_spine_item(spine);
             }
-            self.scroll_to(location.scroll.max(0.0));
+            self.scroll_to(scroll.max(0.0));
         } else {
-            self.go_to_page(spine, Some(location.page));
+            self.go_to_page(spine, Some(page));
         }
         true
     }
