@@ -120,6 +120,20 @@ pub struct Paragraph {
     pub atoms: Vec<Atom>,
 }
 
+impl Paragraph {
+    fn image_at(&self, offset: u32) -> Option<u32> {
+        let index = self
+            .spans
+            .binary_search_by_key(&offset, |span| span.text.start)
+            .ok()?;
+        let atom = self.spans[index].atom.checked_sub(1)?;
+        match self.atoms[atom as usize].kind {
+            AtomKind::Image(image) => Some(image),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Child {
     Block(BlockBox),
@@ -157,6 +171,13 @@ impl TreeImage {
     pub fn is_inline(&self) -> bool {
         !self.is_illustration && !self.is_svg
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SelectionText {
+    Anchor,
+    Plain,
+    Furigana,
 }
 
 #[derive(Default)]
@@ -209,16 +230,9 @@ impl Tree {
     }
 
     pub fn is_image_at(&self, offset: u32) -> bool {
-        self.paragraph_at(offset).is_some_and(|paragraph| {
-            paragraph.spans.iter().any(|span| {
-                span.text.start == offset
-                    && span.atom > 0
-                    && matches!(
-                        paragraph.atoms[span.atom as usize - 1].kind,
-                        AtomKind::Image(_)
-                    )
-            })
-        })
+        self.paragraph_at(offset)
+            .and_then(|p| p.image_at(offset))
+            .is_some()
     }
 
     pub fn image(&self, image: u32) -> Option<&TreeImage> {
@@ -234,31 +248,81 @@ impl Tree {
     }
 
     pub fn furigana(&self, range: Range<u32>) -> String {
-        let mut out = String::new();
-        let mut at = range.start;
-        for ruby in self
-            .paragraphs
-            .iter()
-            .flat_map(|paragraph| &paragraph.rubies)
-            .filter(|ruby| ruby.base.start < range.end && ruby.base.end > range.start)
-        {
-            let end = ruby.base.end.min(range.end);
-            out += &self.text[at as usize..end as usize];
+        self.selection_text(range, SelectionText::Furigana)
+    }
 
-            let reading: String = ruby
-                .reading
-                .iter()
-                .map(|span| &self.readings[span.text.start as usize..span.text.end as usize])
-                .collect();
-            if !reading.is_empty() {
-                out += &format!("({reading})");
+    pub(crate) fn selection_text(&self, range: Range<u32>, kind: SelectionText) -> String {
+        let mut out = String::new();
+        let first = self
+            .paragraphs
+            .partition_point(|p| p.text.end <= range.start);
+        let mut at = range.start;
+        for paragraph in &self.paragraphs[first..] {
+            if at >= range.end {
+                break;
+            }
+            let end = paragraph.text.end.min(range.end);
+            at = at.max(paragraph.text.start);
+            if at >= end {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push('\n');
             }
 
+            if kind == SelectionText::Furigana {
+                for ruby in &paragraph.rubies {
+                    if ruby.base.start >= end || ruby.base.end <= at {
+                        continue;
+                    }
+                    let to = ruby.base.end.min(end);
+                    self.push_selected(&mut out, paragraph, at..to, kind);
+                    at = to;
+                    let mut reading = ruby
+                        .reading
+                        .iter()
+                        .flat_map(|span| {
+                            self.readings[span.text.start as usize..span.text.end as usize].chars()
+                        })
+                        .filter(|&ch| ch != OBJECT_REPLACEMENT)
+                        .peekable();
+                    if reading.peek().is_some() {
+                        out.push('(');
+                        out.extend(reading);
+                        out.push(')');
+                    }
+                }
+            }
+            self.push_selected(&mut out, paragraph, at..end, kind);
             at = end;
         }
-        out += &self.text[at as usize..range.end as usize];
-
         out
+    }
+
+    fn push_selected(
+        &self,
+        out: &mut String,
+        paragraph: &Paragraph,
+        range: Range<u32>,
+        kind: SelectionText,
+    ) {
+        let text = &self.text[range.start as usize..range.end as usize];
+        let mut at = 0;
+        for (offset, _) in text.match_indices(OBJECT_REPLACEMENT) {
+            out.push_str(&text[at..offset]);
+            if kind != SelectionText::Anchor
+                && let Some(image) = paragraph
+                    .image_at(range.start + offset as u32)
+                    .and_then(|id| self.image(id))
+                && image.is_gaiji
+                && image.is_inline()
+                && let Some(alt) = image.alt.as_deref()
+            {
+                out.extend(alt.trim().chars().filter(|&ch| ch != OBJECT_REPLACEMENT));
+            }
+            at = offset + OBJECT_REPLACEMENT.len_utf8();
+        }
+        out.push_str(&text[at..]);
     }
 
     pub fn hidden_text(&self) -> &[(u32, String)] {
