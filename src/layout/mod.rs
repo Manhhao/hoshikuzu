@@ -2066,7 +2066,7 @@ impl LayoutPass<'_> {
                 } else {
                     MonoRuby::Nakatsuki
                 },
-                justifies: settings.expand_lines,
+                justifies: expands_line(block.text_align, settings.expand_lines),
                 justifies_last: block.text_align_last == AlignLast::Justify,
             };
             let items = std::mem::take(&mut self.jlreq.items);
@@ -2735,6 +2735,10 @@ fn strut(face: &Face, block: &Style, is_jlreq: bool, vertical: bool) -> (f32, f3
     (ascent + half_leading, descent + half_leading)
 }
 
+fn expands_line(align: Align, expand_lines: bool) -> bool {
+    expand_lines && matches!(align, Align::Start | Align::Justify)
+}
+
 fn line_align(block: &Style, is_last: bool) -> Align {
     match (block.text_align_last, block.text_align, is_last) {
         (_, align, false)
@@ -3310,6 +3314,16 @@ impl LayoutPass<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_start_and_justified_lines_follow_the_expansion_setting() {
+        for expand in [false, true] {
+            assert_eq!(expands_line(Align::Start, expand), expand);
+            assert_eq!(expands_line(Align::Justify, expand), expand);
+            assert!(!expands_line(Align::Center, expand));
+            assert!(!expands_line(Align::End, expand));
+        }
+    }
 
     #[test]
     fn a_right_to_left_stretch_is_reversed() {
