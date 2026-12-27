@@ -32,48 +32,82 @@ unsafe extern "C" {
     fn ASystemFontIterator_close(iterator: *mut c_void);
 }
 
-#[link(name = "jnigraphics")]
+#[link(name = "dl")]
 unsafe extern "C" {
-    fn AImageDecoder_createFromBuffer(
-        bytes: *const u8,
-        length: usize,
-        out: *mut *mut c_void,
-    ) -> i32;
-    fn AImageDecoder_delete(decoder: *mut c_void);
-    fn AImageDecoder_getHeaderInfo(decoder: *const c_void) -> *const c_void;
-    fn AImageDecoderHeaderInfo_getWidth(header: *const c_void) -> i32;
-    fn AImageDecoderHeaderInfo_getHeight(header: *const c_void) -> i32;
-    fn AImageDecoder_setAndroidBitmapFormat(decoder: *mut c_void, format: i32) -> i32;
-    fn AImageDecoder_setUnpremultipliedRequired(decoder: *mut c_void, required: bool) -> i32;
-    fn AImageDecoder_decodeImage(
-        decoder: *mut c_void,
-        pixels: *mut u8,
-        stride: usize,
-        length: usize,
-    ) -> i32;
+    fn dlopen(name: *const c_char, flags: i32) -> *mut c_void;
+    fn dlsym(library: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn dlclose(library: *mut c_void) -> i32;
 }
 
+struct DecoderApi {
+    create: unsafe extern "C" fn(*const u8, usize, *mut *mut c_void) -> i32,
+    delete: unsafe extern "C" fn(*mut c_void),
+    header: unsafe extern "C" fn(*const c_void) -> *const c_void,
+    width: unsafe extern "C" fn(*const c_void) -> i32,
+    height: unsafe extern "C" fn(*const c_void) -> i32,
+    set_format: unsafe extern "C" fn(*mut c_void, i32) -> i32,
+    set_unpremultiplied: unsafe extern "C" fn(*mut c_void, bool) -> i32,
+    decode: unsafe extern "C" fn(*mut c_void, *mut u8, usize, usize) -> i32,
+}
+
+// AImageDecoder was added in API 30. Direct imports prevent the entire
+// library from loading on API 29, even when no image needs this decoder.
+static DECODER_API: LazyLock<Option<DecoderApi>> = LazyLock::new(|| {
+    const RTLD_NOW: i32 = 2;
+    let library = unsafe { dlopen(c"libjnigraphics.so".as_ptr(), RTLD_NOW) };
+    if library.is_null() {
+        return None;
+    }
+
+    macro_rules! symbol {
+        ($name:literal) => {{
+            let address = unsafe { dlsym(library, $name.as_ptr()) };
+            if address.is_null() {
+                unsafe { dlclose(library) };
+                return None;
+            }
+            // The signatures match android/imagedecoder.h. Keep the library
+            // open for the lifetime of the completed table.
+            unsafe { std::mem::transmute::<*mut c_void, _>(address) }
+        }};
+    }
+
+    Some(DecoderApi {
+        create: symbol!(c"AImageDecoder_createFromBuffer"),
+        delete: symbol!(c"AImageDecoder_delete"),
+        header: symbol!(c"AImageDecoder_getHeaderInfo"),
+        width: symbol!(c"AImageDecoderHeaderInfo_getWidth"),
+        height: symbol!(c"AImageDecoderHeaderInfo_getHeight"),
+        set_format: symbol!(c"AImageDecoder_setAndroidBitmapFormat"),
+        set_unpremultiplied: symbol!(c"AImageDecoder_setUnpremultipliedRequired"),
+        decode: symbol!(c"AImageDecoder_decodeImage"),
+    })
+});
+
 struct Decoder<'a> {
+    api: &'static DecoderApi,
     handle: *mut c_void,
     _bytes: &'a [u8],
 }
 
 impl Drop for Decoder<'_> {
     fn drop(&mut self) {
-        unsafe { AImageDecoder_delete(self.handle) }
+        unsafe { (self.api.delete)(self.handle) }
     }
 }
 
 impl<'a> Decoder<'a> {
     fn new(bytes: &'a [u8]) -> Option<Self> {
+        if bytes.is_empty() {
+            return None;
+        }
+        let api = DECODER_API.as_ref()?;
         let mut handle = ptr::null_mut();
-        if bytes.is_empty()
-            || unsafe { AImageDecoder_createFromBuffer(bytes.as_ptr(), bytes.len(), &mut handle) }
-                != 0
-        {
+        if unsafe { (api.create)(bytes.as_ptr(), bytes.len(), &mut handle) } != 0 {
             return None;
         }
         Some(Self {
+            api,
             handle,
             _bytes: bytes,
         })
@@ -81,9 +115,9 @@ impl<'a> Decoder<'a> {
 
     fn size(&self) -> Option<(u32, u32)> {
         unsafe {
-            let header = AImageDecoder_getHeaderInfo(self.handle);
-            let width = AImageDecoderHeaderInfo_getWidth(header);
-            let height = AImageDecoderHeaderInfo_getHeight(header);
+            let header = (self.api.header)(self.handle);
+            let width = (self.api.width)(header);
+            let height = (self.api.height)(header);
             (width > 0 && height > 0).then_some((width as u32, height as u32))
         }
     }
@@ -100,9 +134,9 @@ pub fn decode_image(bytes: &[u8]) -> Option<image::RgbaImage> {
     }
     let mut pixels = vec![0u8; length];
     unsafe {
-        if AImageDecoder_setAndroidBitmapFormat(decoder.handle, RGBA_8888) != 0
-            || AImageDecoder_setUnpremultipliedRequired(decoder.handle, true) != 0
-            || AImageDecoder_decodeImage(decoder.handle, pixels.as_mut_ptr(), stride, length) != 0
+        if (decoder.api.set_format)(decoder.handle, RGBA_8888) != 0
+            || (decoder.api.set_unpremultiplied)(decoder.handle, true) != 0
+            || (decoder.api.decode)(decoder.handle, pixels.as_mut_ptr(), stride, length) != 0
         {
             return None;
         }
