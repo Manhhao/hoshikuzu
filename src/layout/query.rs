@@ -5,7 +5,7 @@ use crate::geom::Rect;
 use crate::layout::{Layout, Line, for_each_pen, glyph_shift, metrics};
 use crate::settings::Settings;
 use crate::shape::{Role, ShapedParagraph};
-use crate::tree::{OBJECT_REPLACEMENT, Paragraph, SelectionText, Tree};
+use crate::tree::{OBJECT_REPLACEMENT, Paragraph, Tree};
 
 struct Cell {
     text: Range<u32>,
@@ -694,14 +694,8 @@ impl Index {
             .collect()
     }
 
-    /// Selection for copying, including alternate text for inline gaiji.
     pub fn text(&self, tree: &Tree, range: Range<u32>) -> String {
-        tree.selection_text(range, SelectionText::Plain)
-    }
-
-    /// Leave images out of text used to recover positions by character count.
-    pub fn anchor_text(&self, tree: &Tree, range: Range<u32>) -> String {
-        tree.selection_text(range, SelectionText::Anchor)
+        tree.selection_text(range, false)
     }
 }
 

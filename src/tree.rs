@@ -173,13 +173,6 @@ impl TreeImage {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SelectionText {
-    Anchor,
-    Plain,
-    Furigana,
-}
-
 #[derive(Default)]
 pub struct Tree {
     pub text: String,
@@ -248,10 +241,10 @@ impl Tree {
     }
 
     pub fn furigana(&self, range: Range<u32>) -> String {
-        self.selection_text(range, SelectionText::Furigana)
+        self.selection_text(range, true)
     }
 
-    pub(crate) fn selection_text(&self, range: Range<u32>, kind: SelectionText) -> String {
+    pub(crate) fn selection_text(&self, range: Range<u32>, furigana: bool) -> String {
         let mut out = String::new();
         let first = self
             .paragraphs
@@ -270,13 +263,13 @@ impl Tree {
                 out.push('\n');
             }
 
-            if kind == SelectionText::Furigana {
+            if furigana {
                 for ruby in &paragraph.rubies {
                     if ruby.base.start >= end || ruby.base.end <= at {
                         continue;
                     }
                     let to = ruby.base.end.min(end);
-                    self.push_selected(&mut out, paragraph, at..to, kind);
+                    self.push_selected(&mut out, paragraph, at..to);
                     at = to;
                     let mut reading = ruby
                         .reading
@@ -293,27 +286,20 @@ impl Tree {
                     }
                 }
             }
-            self.push_selected(&mut out, paragraph, at..end, kind);
+            self.push_selected(&mut out, paragraph, at..end);
             at = end;
         }
         out
     }
 
-    fn push_selected(
-        &self,
-        out: &mut String,
-        paragraph: &Paragraph,
-        range: Range<u32>,
-        kind: SelectionText,
-    ) {
+    fn push_selected(&self, out: &mut String, paragraph: &Paragraph, range: Range<u32>) {
         let text = &self.text[range.start as usize..range.end as usize];
         let mut at = 0;
         for (offset, _) in text.match_indices(OBJECT_REPLACEMENT) {
             out.push_str(&text[at..offset]);
-            if kind != SelectionText::Anchor
-                && let Some(image) = paragraph
-                    .image_at(range.start + offset as u32)
-                    .and_then(|id| self.image(id))
+            if let Some(image) = paragraph
+                .image_at(range.start + offset as u32)
+                .and_then(|id| self.image(id))
                 && image.is_gaiji
                 && image.is_inline()
                 && let Some(alt) = image.alt.as_deref()

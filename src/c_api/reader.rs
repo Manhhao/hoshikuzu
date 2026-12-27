@@ -14,6 +14,7 @@ use crate::display::{ImageItem, RectItem, Shape};
 use crate::font::Fonts;
 use crate::geom::Rect;
 use crate::settings::{FuriganaMode, Settings};
+use crate::tree::OBJECT_REPLACEMENT;
 
 #[repr(C)]
 pub enum HoshikuzuFuriganaMode {
@@ -555,9 +556,13 @@ pub extern "C" fn hoshikuzu_reader_source_offset(
     let counts = spine_item_counts(reader, spine);
     let characters = counts.count_before(range.start);
     let laid_spine_item = find_laid_spine_item(reader, spine).unwrap();
+    // Image alt text has no corresponding character in the decoded source.
     let selected = laid_spine_item
-        .index()
-        .anchor_text(laid_spine_item.tree(), range.start..range.end);
+        .tree()
+        .text
+        .get(range.start as usize..range.end as usize)
+        .unwrap_or_default()
+        .replace(OBJECT_REPLACEMENT, "");
     let source = reader.reader.spine_item_source(spine).unwrap_or_default();
 
     chapter_text::source_offset(&source, characters, &selected)
@@ -601,26 +606,8 @@ pub unsafe extern "C" fn hoshikuzu_reader_page_offsets(
     reader.page_offsets.as_ptr()
 }
 
-/// Text for existing position-based selections and highlights.
 #[unsafe(no_mangle)]
 pub extern "C" fn hoshikuzu_reader_text(
-    reader: &mut HoshikuzuReader,
-    spine: usize,
-    range: HoshikuzuRange,
-) -> HoshikuzuText {
-    let text = find_laid_spine_item(reader, spine)
-        .map(|laid_spine_item| {
-            laid_spine_item
-                .index()
-                .anchor_text(laid_spine_item.tree(), range.start..range.end)
-        })
-        .unwrap_or_default();
-    keep_text(reader, text)
-}
-
-/// Text for the clipboard, including alternate text for inline gaiji.
-#[unsafe(no_mangle)]
-pub extern "C" fn hoshikuzu_reader_copy_text(
     reader: &mut HoshikuzuReader,
     spine: usize,
     range: HoshikuzuRange,
