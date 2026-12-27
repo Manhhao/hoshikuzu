@@ -435,7 +435,11 @@ impl FieldContext {
             "{pitch-accent-graphs-first}" => first_svg(&card.pitch_accent_graphs).to_string(),
             "{sentence}" => {
                 let (prefix, body, suffix) = cloze();
-                format!("{prefix}<b>{body}</b>{suffix}")
+                if body.is_empty() {
+                    self.sentence.clone()
+                } else {
+                    format!("{prefix}<b>{body}</b>{suffix}")
+                }
             }
             "{cloze-prefix}" => cloze().0.to_string(),
             "{cloze-body}" => cloze().1.to_string(),
@@ -762,6 +766,19 @@ mod tests {
         );
         assert_eq!(context.fill("{popup-selection-text}"), "本");
         assert_eq!(context.tags("a {sentence}"), "a 本を読む。<b>本</b>");
+    }
+
+    #[test]
+    fn a_term_missing_from_the_sentence_leaves_it_unformatted() {
+        let context = FieldContext {
+            card: CardContent {
+                matched: "書籍".into(),
+                ..CardContent::default()
+            },
+            sentence: "本を読む。".into(),
+            ..FieldContext::default()
+        };
+        assert_eq!(context.fill("{sentence}"), "本を読む。");
     }
 
     #[test]
