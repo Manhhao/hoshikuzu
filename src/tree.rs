@@ -143,6 +143,7 @@ pub struct BlockBox {
 #[derive(Debug)]
 pub struct TreeImage {
     pub path: String,
+    pub alt: Option<Box<str>>,
     pub embedded: Option<Box<[u8]>>,
     pub offset: u32,
     pub width: f32,
@@ -913,14 +914,13 @@ impl<'a, 's, N: DocumentNode<'s>> TreeBuilder<'a, N> {
             }
         };
 
+        let alt = node.attribute("alt");
         let (width, height) = intrinsic.unwrap_or_else(|| {
             self.tree
                 .unsupported
                 .add(|| "image that could not be read".into());
             match (style.size[WIDTH as usize], style.size[HEIGHT as usize]) {
-                _ if node.attribute("alt") == Some("") && style.display != BoxDisplay::Block => {
-                    (0.0, 0.0)
-                }
+                _ if alt == Some("") && style.display != BoxDisplay::Block => (0.0, 0.0),
                 (Some(Length::Px(width)), Some(Length::Px(height))) => (width, height),
                 _ => (style.font_size, style.font_size),
             }
@@ -933,6 +933,7 @@ impl<'a, 's, N: DocumentNode<'s>> TreeBuilder<'a, N> {
 
         let mut image = TreeImage {
             path,
+            alt: alt.map(Box::from),
             embedded,
             offset: self.tree.text.len() as u32,
             width,
