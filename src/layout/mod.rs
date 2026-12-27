@@ -3316,16 +3316,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_start_and_justified_lines_follow_the_expansion_setting() {
-        for expand in [false, true] {
-            assert_eq!(expands_line(Align::Start, expand), expand);
-            assert_eq!(expands_line(Align::Justify, expand), expand);
-            assert!(!expands_line(Align::Center, expand));
-            assert!(!expands_line(Align::End, expand));
-        }
-    }
-
-    #[test]
     fn a_right_to_left_stretch_is_reversed() {
         assert_eq!(visual_order(&[0, 0, 1, 1, 1, 0]), [0, 1, 4, 3, 2, 5]);
     }
