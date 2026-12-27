@@ -687,6 +687,19 @@ pub extern "C" fn hoshikuzu_reader_image_path(
     )
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn hoshikuzu_reader_image_alt(
+    reader: &HoshikuzuReader,
+    spine: usize,
+    image: u32,
+) -> HoshikuzuText {
+    text_out(
+        find_laid_spine_item(reader, spine)
+            .and_then(|item| item.tree().image(image))
+            .and_then(|image| image.alt.as_deref()),
+    )
+}
+
 #[repr(C)]
 pub enum HoshikuzuLinkKind {
     None,

@@ -761,6 +761,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_image_keeps_its_own_alt_text_even_when_the_resource_is_missing() {
+        struct Missing;
+
+        impl tree::Resources for Missing {
+            fn image_size(&mut self, _: &str) -> Option<(u32, u32)> {
+                None
+            }
+        }
+
+        let document = Document::parse(
+            r#"<body>
+                <img src="x" alt="甲"/><img src="x" alt="乙&amp;丙"/>
+                <img src="x" alt=""/><img src="x"/>
+            </body>"#,
+        )
+        .unwrap();
+        let tree = tree::TreeBuilder::new(
+            &mut |_, _| Arc::new(Style::initial()),
+            &mut Missing,
+            "",
+            &|_| 0,
+            &mut |_| (0., 0., 0., 0.),
+        )
+        .build(document.root_element());
+
+        let alt = |id| tree.image(id).unwrap().alt.as_deref();
+        assert_eq!(alt(0), Some("甲"));
+        assert_eq!(alt(1), Some("乙&丙"));
+        assert_eq!(alt(2), Some(""));
+        assert_eq!(alt(3), None);
+    }
+
+    #[test]
     fn extracted_svg_keeps_inherited_element_and_attribute_namespaces() {
         let html = r#"<body xmlns:s="http://www.w3.org/2000/svg" xmlns:l="http://www.w3.org/1999/xlink">
             <s:svg viewBox="0 0 40 20" data-title="a > b"><s:image l:href="a.png"/><s:path d="M1 1L2 2"/></s:svg>
