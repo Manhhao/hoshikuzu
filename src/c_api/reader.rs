@@ -14,6 +14,7 @@ use crate::display::{ImageItem, RectItem, Shape};
 use crate::font::Fonts;
 use crate::geom::Rect;
 use crate::settings::{FuriganaMode, Settings};
+use crate::tree::OBJECT_REPLACEMENT;
 
 #[repr(C)]
 pub enum HoshikuzuFuriganaMode {
@@ -555,9 +556,13 @@ pub extern "C" fn hoshikuzu_reader_source_offset(
     let counts = spine_item_counts(reader, spine);
     let characters = counts.count_before(range.start);
     let laid_spine_item = find_laid_spine_item(reader, spine).unwrap();
+    // Image alt text has no corresponding character in the decoded source.
     let selected = laid_spine_item
-        .index()
-        .text(laid_spine_item.tree(), range.start..range.end);
+        .tree()
+        .text
+        .get(range.start as usize..range.end as usize)
+        .unwrap_or_default()
+        .replace(OBJECT_REPLACEMENT, "");
     let source = reader.reader.spine_item_source(spine).unwrap_or_default();
 
     chapter_text::source_offset(&source, characters, &selected)

@@ -120,6 +120,20 @@ pub struct Paragraph {
     pub atoms: Vec<Atom>,
 }
 
+impl Paragraph {
+    fn image_at(&self, offset: u32) -> Option<u32> {
+        let index = self
+            .spans
+            .binary_search_by_key(&offset, |span| span.text.start)
+            .ok()?;
+        let atom = self.spans[index].atom.checked_sub(1)?;
+        match self.atoms[atom as usize].kind {
+            AtomKind::Image(image) => Some(image),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Child {
     Block(BlockBox),
@@ -209,16 +223,9 @@ impl Tree {
     }
 
     pub fn is_image_at(&self, offset: u32) -> bool {
-        self.paragraph_at(offset).is_some_and(|paragraph| {
-            paragraph.spans.iter().any(|span| {
-                span.text.start == offset
-                    && span.atom > 0
-                    && matches!(
-                        paragraph.atoms[span.atom as usize - 1].kind,
-                        AtomKind::Image(_)
-                    )
-            })
-        })
+        self.paragraph_at(offset)
+            .and_then(|p| p.image_at(offset))
+            .is_some()
     }
 
     pub fn image(&self, image: u32) -> Option<&TreeImage> {
@@ -234,31 +241,86 @@ impl Tree {
     }
 
     pub fn furigana(&self, range: Range<u32>) -> String {
+        self.selection_text(range, true)
+    }
+
+    pub(crate) fn selection_text(&self, range: Range<u32>, shows_furigana: bool) -> String {
+        let rubies = if shows_furigana {
+            self.rubies_in(&range)
+        } else {
+            Vec::new()
+        };
+        let mut rubies = rubies.into_iter().peekable();
         let mut out = String::new();
-        let mut at = range.start;
-        for ruby in self
+
+        for (at, ch) in self.text[range.start as usize..range.end as usize].char_indices() {
+            let start = range.start + at as u32;
+            let end = start + ch.len_utf8() as u32;
+
+            if !out.is_empty() && self.is_paragraph_break(start) {
+                out.push('\n');
+            }
+
+            if ch == OBJECT_REPLACEMENT {
+                out.push_str(self.gaiji_text(start));
+            } else {
+                out.push(ch);
+            }
+
+            while let Some(ruby) = rubies.next_if(|ruby| ruby.base.end.min(range.end) <= end) {
+                self.push_reading(&mut out, ruby);
+            }
+        }
+
+        out
+    }
+
+    fn rubies_in(&self, range: &Range<u32>) -> Vec<&Ruby> {
+        let mut rubies: Vec<&Ruby> = self
             .paragraphs
             .iter()
             .flat_map(|paragraph| &paragraph.rubies)
             .filter(|ruby| ruby.base.start < range.end && ruby.base.end > range.start)
-        {
-            let end = ruby.base.end.min(range.end);
-            out += &self.text[at as usize..end as usize];
+            .collect();
+        rubies.sort_by_key(|ruby| ruby.base.end);
 
-            let reading: String = ruby
-                .reading
-                .iter()
-                .map(|span| &self.readings[span.text.start as usize..span.text.end as usize])
-                .collect();
-            if !reading.is_empty() {
-                out += &format!("({reading})");
-            }
+        rubies
+    }
 
-            at = end;
+    fn is_paragraph_break(&self, offset: u32) -> bool {
+        let next = self
+            .paragraphs
+            .partition_point(|paragraph| paragraph.text.end <= offset);
+
+        next > 0
+            && self.paragraphs[next - 1].text.end == offset
+            && self
+                .paragraphs
+                .get(next)
+                .is_some_and(|paragraph| paragraph.text.start == offset)
+    }
+
+    fn gaiji_text(&self, offset: u32) -> &str {
+        self.paragraph_at(offset)
+            .and_then(|paragraph| paragraph.image_at(offset))
+            .and_then(|image| self.image(image))
+            .filter(|image| image.is_gaiji && image.is_inline())
+            .and_then(|image| image.alt.as_deref())
+            .unwrap_or_default()
+            .trim()
+    }
+
+    fn push_reading(&self, out: &mut String, ruby: &Ruby) {
+        let reading: String = ruby
+            .reading
+            .iter()
+            .map(|span| &self.readings[span.text.start as usize..span.text.end as usize])
+            .collect();
+        let reading = reading.replace(OBJECT_REPLACEMENT, "");
+
+        if !reading.is_empty() {
+            out.push_str(&format!("({reading})"));
         }
-        out += &self.text[at as usize..range.end as usize];
-
-        out
     }
 
     pub fn hidden_text(&self) -> &[(u32, String)] {

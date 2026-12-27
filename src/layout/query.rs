@@ -695,27 +695,7 @@ impl Index {
     }
 
     pub fn text(&self, tree: &Tree, range: Range<u32>) -> String {
-        let mut out = String::new();
-        let mut at = range.start;
-        while at < range.end {
-            let paragraph = self.paragraph_at(at);
-            if paragraph.is_empty() {
-                break;
-            }
-
-            if !out.is_empty() {
-                out.push('\n');
-            }
-
-            out.extend(
-                tree.text[at.max(paragraph.start) as usize..paragraph.end.min(range.end) as usize]
-                    .chars()
-                    .filter(|&c| c != OBJECT_REPLACEMENT),
-            );
-            at = paragraph.end;
-        }
-
-        out
+        tree.selection_text(range, false)
     }
 }
 
