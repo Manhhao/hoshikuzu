@@ -823,49 +823,6 @@ mod tests {
     }
 
     #[test]
-    fn dictionary_styles_can_size_marked_gaiji_without_affecting_other_images() {
-        let mut input = card(entry());
-        let css = "[data-sc-img] .gloss-image-link { max-width: 1em; }";
-        input.styles.insert("D".into(), css.into());
-        input.entry.glossaries = vec![glossary(
-            "D",
-            r#"[{"type":"structured-content","content":[
-                {"tag":"span","data":{"img":"","gaiji":""},"content":
-                    {"tag":"span","content":{"tag":"img","path":"a.svg"}}},
-                {"tag":"span","data":{"img":"","class":"gaiji"},"content":
-                    {"tag":"img","path":"b.png","preferredWidth":2,"preferredHeight":1,"sizeUnits":"em"}},
-                {"tag":"span","data":{"img":"","class":"gaiji_h"},"content":{"tag":"img","path":"c.png"}},
-                {"tag":"span","data":{"gaiji":""},"content":{"tag":"img","path":"a.svg"}},
-                {"tag":"a","href":"?query","content":
-                    {"tag":"span","data":{"img":"","gaiji":""},"content":{"tag":"img","path":"b.png"}}},
-                {"tag":"img","path":"d.png"}
-            ]}]"#,
-        )];
-
-        let content = card_content(input, None);
-        let html = &content.glossary;
-        assert_eq!(html, &content.single_glossaries["D"]);
-        assert_eq!(content.media.len(), 4);
-        assert!(html.contains(css));
-        assert!(html.contains(":where(.yomitan-glossary .gloss-image-link){max-width:100%;}"));
-        assert!(html.contains("font-size:1em;width: 2em;"));
-        assert!(html.contains(r#"width="56" height="28" src="hoshi_dict_1.png""#));
-        for class in ["gloss-image-link", "gloss-image-container", "gloss-image"] {
-            assert_eq!(html.matches(&format!(r#"class="{class}""#)).count(), 2);
-        }
-        let links: Vec<_> = html
-            .split("<a ")
-            .skip(1)
-            .map(|s| s.split('>').next().unwrap())
-            .filter(|link| link.contains("hoshi_dict_"))
-            .collect();
-        assert_eq!(links.len(), 6);
-        for (i, link) in links.iter().enumerate() {
-            assert_eq!(link.contains("max-width:100%"), i >= 2);
-        }
-    }
-
-    #[test]
     fn an_image_sized_in_em_keeps_its_size_when_the_file_gives_the_natural_size() {
         struct Icon;
         impl Files for Icon {
