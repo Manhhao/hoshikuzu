@@ -2066,7 +2066,7 @@ impl LayoutPass<'_> {
                 } else {
                     MonoRuby::Nakatsuki
                 },
-                justifies: settings.expand_lines,
+                justifies: expands_line(block.text_align, settings.expand_lines),
                 justifies_last: block.text_align_last == AlignLast::Justify,
             };
             let items = std::mem::take(&mut self.jlreq.items);
@@ -2733,6 +2733,10 @@ fn strut(face: &Face, block: &Style, is_jlreq: bool, vertical: bool) -> (f32, f3
     let half_leading = (strut - ascent - descent) / 2.0;
 
     (ascent + half_leading, descent + half_leading)
+}
+
+fn expands_line(align: Align, expand_lines: bool) -> bool {
+    expand_lines && matches!(align, Align::Start | Align::Justify)
 }
 
 fn line_align(block: &Style, is_last: bool) -> Align {
