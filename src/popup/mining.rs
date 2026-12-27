@@ -114,6 +114,23 @@ fn inline_style(text: &str) -> String {
         .join(" ")
 }
 
+fn in_gaiji_wrapper(dom: &Dom, id: usize) -> bool {
+    let mut marked = false;
+    for element in std::iter::successors(dom.nodes[id].parent, |&id| dom.nodes[id].parent)
+        .filter_map(|id| dom.nodes[id].element())
+    {
+        // Browsers close an enclosing link at the image's own <a>, which can
+        // leave the image outside the wrapper targeted by the dictionary.
+        if element.attribute("class") == Some("gloss-link") {
+            return false;
+        }
+        marked |= element.attribute("data-sc-img").is_some()
+            && (element.attribute("data-sc-gaiji").is_some()
+                || element.attribute("data-sc-class") == Some("gaiji"));
+    }
+    marked
+}
+
 fn glossary_labels(glossaries: &[GlossaryEntry]) -> Vec<String> {
     let mut previous: Option<(&str, Vec<&str>)> = None;
 
@@ -434,14 +451,19 @@ impl<'a> Mining<'a> {
             NeedsSelectorFlags::No,
             MatchingForInvalidation::No,
         );
-        let styles: Vec<Option<String>> = elements
+        let mut has_gaiji = false;
+        let styles: Vec<_> = elements
             .iter()
             .map(|&id| {
                 let node = &dom.nodes[id];
                 let element = node.element().unwrap();
-                element
+                let class = element
                     .attribute("class")
                     .filter(|class| !class.is_empty())?;
+                let gaiji = matches!(
+                    class,
+                    "gloss-image-link" | "gloss-image-container" | "gloss-image"
+                ) && in_gaiji_wrapper(&dom, id);
 
                 let target = DomElement::new(node);
                 let mut css: String = RULES
@@ -449,14 +471,21 @@ impl<'a> Mining<'a> {
                     .filter(|(list, _)| matches_selector_list(list, target, &mut context))
                     .map(|(_, css)| css.as_str())
                     .collect();
+                // An inline limit would override the dictionary's own gaiji sizing.
+                if gaiji && class == "gloss-image-link" {
+                    has_gaiji = true;
+                    css = css.replace("max-width:100%;", "");
+                }
                 css.push_str(&inline_style(element.attribute("style").unwrap_or("")));
-                Some(css)
+                Some((css, gaiji))
             })
             .collect();
 
         for (&id, css) in elements.iter().zip(styles) {
-            if let Some(css) = css {
-                dom.remove_attribute(id, "class");
+            if let Some((css, gaiji)) = css {
+                if !gaiji {
+                    dom.remove_attribute(id, "class");
+                }
                 dom.remove_attribute(id, "style");
 
                 if !css.is_empty() {
@@ -475,6 +504,11 @@ impl<'a> Mining<'a> {
 
         let mut out = String::new();
         serialize(&dom, container, &mut out);
+        if has_gaiji {
+            out.push_str(
+                "<style>:where(.yomitan-glossary .gloss-image-link){max-width:100%;}</style>",
+            );
+        }
         out
     }
 
