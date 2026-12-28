@@ -1522,7 +1522,8 @@ pub fn image_size(bytes: &[u8]) -> Option<(f64, f64)> {
             .map(|(width, height)| (width as f64, height as f64));
     }
 
-    let doc = crate::svg::document(bytes)?;
+    let bytes = crate::svg::add_default_attributes(bytes);
+    let doc = crate::svg::document(&bytes)?;
     let root = doc.root_element();
     let attribute = |name: &str| root.attribute(name);
     let length = |name: &str| {

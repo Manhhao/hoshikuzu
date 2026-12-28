@@ -45,7 +45,7 @@ c_api = []
 tools = []
 woff = ["dep:otf-fonts-woff"]
 anki = ["popup"]
-popup = ["dep:jpeg-decoder", "dep:png", "dep:serde", "dep:serde_json", "dep:taffy", "dep:url", "dep:usvg", "dep:kurbo"]
+popup = ["dep:jpeg-decoder", "dep:png", "dep:quick-xml", "dep:serde", "dep:serde_json", "dep:taffy", "dep:url", "dep:usvg", "dep:kurbo"]
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2-core-foundation = "0.3"

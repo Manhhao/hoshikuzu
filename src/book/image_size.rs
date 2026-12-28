@@ -18,7 +18,8 @@ pub fn read_image_size(mut reader: impl Read) -> Option<(u32, u32)> {
         }
         _ if crate::svg::svg_prefix(&start) => {
             reader.read_to_end(&mut start).ok()?;
-            let doc = crate::svg::document(&start)?;
+            let bytes = crate::svg::add_default_attributes(&start);
+            let doc = crate::svg::document(&bytes)?;
             let root = doc.root_element();
             let (width, height) = crate::tree::svg_size(root).unwrap_or((300.0, 150.0));
             Some((width.ceil() as u32, height.ceil() as u32))

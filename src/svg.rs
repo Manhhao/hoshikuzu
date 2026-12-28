@@ -1,6 +1,8 @@
+use std::borrow::Cow;
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use fontique::Blob;
+use quick_xml::{Reader, events::Event};
 use usvg::fontdb;
 
 use crate::font::Fonts;
@@ -123,6 +125,133 @@ pub(crate) fn svg_prefix(bytes: &[u8]) -> bool {
         .is_none_or(|b| *b == b'<')
 }
 
+struct DefaultAttribute<'a> {
+    element: &'a str,
+    name: &'a str,
+    quoted_value: Option<&'a str>,
+}
+
+pub(crate) fn add_default_attributes(bytes: &[u8]) -> Cow<'_, [u8]> {
+    std::str::from_utf8(bytes)
+        .ok()
+        .filter(|text| text.contains("<!ATTLIST"))
+        .and_then(with_default_attributes)
+        .map_or(Cow::Borrowed(bytes), |text| Cow::Owned(text.into_bytes()))
+}
+
+fn with_default_attributes(text: &str) -> Option<String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut reader = Reader::from_str(text);
+    let mut defaults = Vec::new();
+    let mut out = String::with_capacity(text.len());
+
+    loop {
+        let start = reader.buffer_position() as usize;
+        let event = reader.read_event().ok()?;
+        let raw = &text[start..reader.buffer_position() as usize];
+        match event {
+            Event::Eof => return Some(out),
+            Event::DocType(_) => {
+                defaults = default_attributes(raw);
+                out.push_str(raw);
+            }
+            Event::Start(tag) | Event::Empty(tag) => {
+                let element = tag.name().into_inner();
+                let (name, attributes) = raw.split_at("<".len() + element.len());
+                out.push_str(name);
+                for default in defaults.iter().filter(|default| default.element == element) {
+                    if let Some(value) = default.quoted_value
+                        && tag.try_get_attribute(default.name).ok()?.is_none()
+                    {
+                        out.push_str(&format!(" {}={value}", default.name));
+                    }
+                }
+                out.push_str(attributes);
+            }
+            _ => out.push_str(raw),
+        }
+    }
+}
+
+fn default_attributes(doctype: &str) -> Vec<DefaultAttribute<'_>> {
+    let mut defaults = Vec::new();
+    let mut rest = &doctype["<!DOCTYPE".len()..];
+    while let Some(start) = rest.find('<') {
+        rest = &rest[start..];
+        let end = if rest.starts_with("<!--") {
+            rest.find("-->")
+        } else if rest.starts_with("<?") {
+            rest.find("?>")
+        } else {
+            declaration_end(rest)
+        };
+        let Some(end) = end else {
+            break;
+        };
+
+        if let Some(declaration) = rest[..end].strip_prefix("<!ATTLIST") {
+            read_attribute_list(declaration, &mut defaults);
+        }
+        rest = &rest[end..];
+    }
+
+    defaults
+}
+
+fn declaration_end(declaration: &str) -> Option<usize> {
+    let mut quote = None;
+    declaration.find(|ch| {
+        match quote {
+            Some(open) if ch == open => quote = None,
+            None if matches!(ch, '"' | '\'') => quote = Some(ch),
+            _ => {}
+        }
+        quote.is_none() && ch == '>'
+    })
+}
+
+fn read_attribute_list<'a>(
+    mut declaration: &'a str,
+    defaults: &mut Vec<DefaultAttribute<'a>>,
+) -> Option<()> {
+    let element = next_token(&mut declaration)?;
+    loop {
+        let name = next_token(&mut declaration)?;
+        if next_token(&mut declaration)? == "NOTATION" {
+            next_token(&mut declaration)?;
+        }
+        let mut value = next_token(&mut declaration)?;
+        if value == "#FIXED" {
+            value = next_token(&mut declaration)?;
+        }
+
+        let is_declared = defaults
+            .iter()
+            .any(|default| default.element == element && default.name == name);
+        if !is_declared {
+            defaults.push(DefaultAttribute {
+                element,
+                name,
+                quoted_value: value.starts_with(['"', '\'']).then_some(value),
+            });
+        }
+    }
+}
+
+fn next_token<'a>(rest: &mut &'a str) -> Option<&'a str> {
+    let text = rest.trim_start();
+    let end = match text.chars().next()? {
+        quote @ ('"' | '\'') => text[1..].find(quote)? + 2,
+        '(' => text.find(')')? + 1,
+        _ => text
+            .find(|ch: char| ch.is_ascii_whitespace())
+            .unwrap_or(text.len()),
+    };
+    let (token, after) = text.split_at(end);
+    *rest = after;
+    Some(token)
+}
+
 pub(crate) fn document(bytes: &[u8]) -> Option<usvg::roxmltree::Document<'_>> {
     use usvg::roxmltree::{Document, ParsingOptions};
     let options = ParsingOptions {
@@ -160,7 +289,7 @@ pub(crate) fn parse(
             &default_options
         }
     };
-    usvg::Tree::from_data(bytes, options, &resolvers)
+    usvg::Tree::from_data(&add_default_attributes(bytes), options, &resolvers)
 }
 
 #[cfg(feature = "books")]
