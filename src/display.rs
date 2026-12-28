@@ -699,8 +699,12 @@ pub fn apply_furigana(
                 glyph.role != Role::Ruby || find_hidden(glyph.text.start).is_none()
             });
 
-            let vertical = |bar: &RectItem| {
-                bar.height > bar.width || bar.height == bar.width && vertical_writing
+            let inline = |bar: &RectItem| {
+                if vertical_writing {
+                    bar.height >= bar.width
+                } else {
+                    bar.width >= bar.height
+                }
             };
             let mut bars: Vec<(usize, RectItem)> = Vec::new();
             for (text, rect) in &list.reading_bars {
@@ -710,8 +714,9 @@ pub fn apply_furigana(
 
                 match bars.iter_mut().find(|(bar_group, bar)| {
                     *bar_group == ruby_group
-                        && vertical(bar) == vertical(rect)
-                        && if vertical(rect) {
+                        && inline(bar)
+                        && inline(rect)
+                        && if vertical_writing {
                             bar.x == rect.x
                         } else {
                             bar.y == rect.y
