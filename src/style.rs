@@ -176,7 +176,7 @@ impl Style {
             emphasis: '\0',
             orientation: Orientation::Mixed,
             line_break: LineBreak::Auto,
-            ruby_position: RubyPosition::Over,
+            ruby_position: RubyPosition::Alternate,
             word_break: WordBreak::Normal,
             break_word: false,
             white_space: WhiteSpace::Normal,

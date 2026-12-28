@@ -1940,10 +1940,11 @@ impl LayoutPass<'_> {
                     )
                 }
             };
-            let overflow = match &composed {
+            let (overflow, reading_end) = match &composed {
                 Some(_) => ruby_overflow(&paragraph, faces, line_units, vertical, over),
-                None => 0.0,
+                None => (0.0, 0.0),
             };
+            let under = under.max(reading_end);
 
             context.commit_margin();
             context.cursor += inset.before;
@@ -2004,7 +2005,12 @@ impl LayoutPass<'_> {
 
             let piece = context.pieces.last_mut().unwrap();
             piece.is_blank = is_blank;
-            (piece.overflow, piece.room) = (overflow, piece.end - atoms_end);
+            let end = if reading_end > 0.0 {
+                atoms_end.max(baseline + reading_end)
+            } else {
+                atoms_end
+            };
+            (piece.overflow, piece.room) = (overflow, piece.end - end);
             context.inline_end = context.inline_end.max(extent);
             context.cursor += over + under;
         }
@@ -2850,13 +2856,25 @@ fn ruby_overflow(
     line: &[Unit],
     vertical: bool,
     over: f32,
-) -> f32 {
+) -> (f32, f32) {
+    let under = line
+        .iter()
+        .filter(|unit| unit.has_ruby && unit.reading_extent.1 > 0.0)
+        .map(|unit| {
+            let descent = if vertical {
+                0.5
+            } else {
+                -faces[unit.face as usize].ideographic_bottom
+            };
+            descent * unit.size + unit.reading_extent.1
+        })
+        .fold(0.0, f32::max);
     let rubies = line
         .iter()
         .flat_map(|unit| unit.annotation_glyphs.clone())
         .map(|index| &paragraph.glyphs[index as usize])
         .filter(|glyph| glyph.role == Role::Ruby);
-    rubies
+    let overflow = rubies
         .map(|glyph| {
             glyph.block_offset
                 + if vertical {
@@ -2866,7 +2884,8 @@ fn ruby_overflow(
                 }
                 - over
         })
-        .fold(0.0, f32::max)
+        .fold(0.0, f32::max);
+    (overflow, under)
 }
 
 pub fn lay_out(tree: &Tree, shaper: &mut Shaper, settings: &Settings) -> Layout {

@@ -424,10 +424,15 @@ fn group_sizes(
 ) -> FxHashMap<u32, (u32, bool)> {
     let mut sizes: FxHashMap<u32, (u32, bool)> = FxHashMap::default();
 
+    let mut previous = None;
     for (ruby, &group) in paragraph.rubies.iter().zip(groups) {
         let unit = &paragraph.units[ruby.unit as usize];
         let entry = sizes.entry(group).or_insert((0, true));
         entry.0 += 1;
+        let (over, under) = unit.reading_extent;
+        let is_under = under > 0.0;
+        entry.1 &= !(is_under && over > 0.0) && previous != Some((group, !is_under));
+        previous = Some((group, is_under));
         entry.1 &= text[unit.text.start as usize..unit.text.end as usize]
             .chars()
             .all(|ch| classify(ch, false, true) == IDEOGRAPH);
@@ -442,7 +447,7 @@ fn join_adjacent_single_kanji(
     paragraph: &ShapedParagraph,
     sizes: &FxHashMap<u32, (u32, bool)>,
 ) -> Vec<u32> {
-    let mut run: Option<(u32, u32)> = None;
+    let mut run = None;
 
     paragraph
         .rubies
@@ -451,11 +456,16 @@ fn join_adjacent_single_kanji(
             let unit = &paragraph.units[ruby.unit as usize];
             let base = &text[unit.text.start as usize..unit.text.end as usize];
             let single_kanji = sizes[&ruby.group] == (1, true) && base.chars().count() == 1;
+            let under = unit.reading_extent.1 > 0.0;
             let group = match run {
-                Some((group, end)) if single_kanji && end == unit.text.start => group,
+                Some((group, end, side))
+                    if single_kanji && end == unit.text.start && side == under =>
+                {
+                    group
+                }
                 _ => ruby.group,
             };
-            run = single_kanji.then_some((group, unit.text.end));
+            run = single_kanji.then_some((group, unit.text.end, under));
             group
         })
         .collect()

@@ -164,11 +164,7 @@ fn slice(
                 };
             }
 
-            if let Some(bar) =
-                add_unit_glyphs(&mut list, line, paragraph, unit, origin, pen + kerning)
-            {
-                list.reading_bars.push((unit.text.clone(), bar));
-            }
+            add_unit_glyphs(&mut list, line, paragraph, unit, origin, pen + kerning);
 
             add_decorations(
                 &mut list,
@@ -376,12 +372,16 @@ fn add_unit_glyphs(
     unit: &Unit,
     (x, y): (f32, f32),
     pen: f32,
-) -> Option<RectItem> {
-    let mut reading: Option<(f32, f32, f32, f32)> = None;
-    let mut base_edge = if line.vertical {
-        f32::NEG_INFINITY
+) {
+    let mut readings: [Option<(f32, f32, f32, f32)>; 2] = [None; 2];
+    let mut edges = if unit.has_ruby && unit.glyphs.is_empty() {
+        if line.vertical {
+            [x + unit.size / 2.0, x - unit.size / 2.0]
+        } else {
+            [-y + unit.size * 0.88, -y - unit.size * 0.12]
+        }
     } else {
-        f32::INFINITY
+        [f32::NEG_INFINITY, f32::INFINITY]
     };
 
     for glyph_index in unit.glyphs.clone().chain(unit.annotation_glyphs.clone()) {
@@ -394,34 +394,35 @@ fn add_unit_glyphs(
             (x + along, y - across)
         };
 
-        match (glyph.role, line.vertical) {
-            (Role::Base, true) => base_edge = base_edge.max(glyph_x + glyph.size),
-            (Role::Base, false) => base_edge = base_edge.min(glyph_y - glyph.size * 0.88),
-            (Role::Ruby, _) => {
-                let (start, end) = (
-                    along - glyph.shaped_offset,
-                    along - glyph.shaped_offset + glyph.size,
-                );
-                let edge = if line.vertical {
-                    glyph_x
-                } else {
-                    glyph_y + glyph.size * 0.12
-                };
-                let merge =
-                    |(merged_start, merged_end, merged_edge, merged_size): (f32, f32, f32, f32)| {
-                        let edge = if line.vertical {
-                            merged_edge.min(edge)
+        let (above, below) = if line.vertical {
+            (glyph_x + glyph.size, glyph_x)
+        } else {
+            (-glyph_y + glyph.size * 0.88, -glyph_y - glyph.size * 0.12)
+        };
+        match glyph.role {
+            Role::Base if unit.has_ruby => {
+                edges[0] = edges[0].max(above);
+                edges[1] = edges[1].min(below);
+            }
+            Role::Ruby => {
+                let start = along - glyph.shaped_offset;
+                let end = start + glyph.size;
+                let under = above + below < edges[0] + edges[1];
+                let edge = if under { above } else { below };
+                let reading = &mut readings[under as usize];
+                *reading = Some(match *reading {
+                    Some((low, high, near, size)) => (
+                        low.min(start),
+                        high.max(end),
+                        if under {
+                            near.max(edge)
                         } else {
-                            merged_edge.max(edge)
-                        };
-                        (
-                            merged_start.min(start),
-                            merged_end.max(end),
-                            edge,
-                            merged_size.max(glyph.size),
-                        )
-                    };
-                reading = Some(reading.map_or((start, end, edge, glyph.size), merge));
+                            near.min(edge)
+                        },
+                        size.max(glyph.size),
+                    ),
+                    None => (start, end, edge, glyph.size),
+                });
             }
             _ => {}
         }
@@ -445,28 +446,36 @@ fn add_unit_glyphs(
         }
     }
 
-    let (start, end, edge, size) = reading?;
-    let (center, width) = ((base_edge + edge) / 2.0, size * 0.14);
-
-    Some(if line.vertical {
-        RectItem {
-            x: center - width / 2.0,
-            y: y + start,
-            width,
-            height: end - start,
-            color: BAR_COLOR,
-            shape: Shape::Rect,
-        }
-    } else {
-        RectItem {
-            x: x + start,
-            y: center - width / 2.0,
-            width: end - start,
-            height: width,
-            color: BAR_COLOR,
-            shape: Shape::Rect,
-        }
-    })
+    if !unit.has_ruby {
+        return;
+    }
+    for (base, reading) in edges.into_iter().zip(readings) {
+        let Some((start, end, edge, size)) = reading else {
+            continue;
+        };
+        let center = (base + edge) / 2.0;
+        let width = size * 0.14;
+        let bar = if line.vertical {
+            RectItem {
+                x: center - width / 2.0,
+                y: y + start,
+                width,
+                height: end - start,
+                color: BAR_COLOR,
+                shape: Shape::Rect,
+            }
+        } else {
+            RectItem {
+                x: x + start,
+                y: -center - width / 2.0,
+                width: end - start,
+                height: width,
+                color: BAR_COLOR,
+                shape: Shape::Rect,
+            }
+        };
+        list.reading_bars.push((unit.text.clone(), bar));
+    }
 }
 
 fn add_decorations(
