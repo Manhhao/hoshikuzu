@@ -700,7 +700,8 @@ fn glue_between(before: &Item, after: &Item, options: &Options) -> Glue {
         };
     }
 
-    if after.class == ORNAMENTED && !matches!(before.class, ORNAMENTED | WESTERN_SPACE) {
+    // §3.7.1
+    if after.class == ORNAMENTED && before.class != WESTERN_SPACE {
         return Glue::default();
     }
 
