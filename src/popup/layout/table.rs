@@ -459,7 +459,7 @@ fn auto_column_sizes(columns: &[AutoColumn], room: f32) -> Vec<f32> {
 
     if available > 0.0 && auto_count > 0 {
         available += auto_allocated;
-        let equal = (total_auto == 0.0).then(|| available / auto_count as f32);
+        let equal = (total_auto == 0.0).then_some(available / auto_count as f32);
         for (column, width) in columns.iter().zip(&mut widths) {
             if column.effective_width != ColumnWidth::Auto || column.is_empty {
                 continue;
