@@ -503,25 +503,15 @@ fn add_decorations(
         return;
     }
 
-    let thickness = (unit.size / 16.0).max(1.0);
-    let underline_thickness = span.decoration_thickness.unwrap_or(thickness);
-    let half = unit.size / 2.0;
-    let (under, over, through) = if line.vertical {
-        (
-            -half - span.underline_offset.unwrap_or(0.0) - underline_thickness,
-            half,
-            -thickness / 2.0,
-        )
+    let (thickness, underline_thickness, depth) = span.decoration_metrics(unit.size, line.vertical);
+    let (over, through) = if line.vertical {
+        (unit.size / 2.0, -thickness / 2.0)
     } else {
-        (
-            -span.underline_offset.unwrap_or(unit.size * 0.1) - underline_thickness,
-            unit.size * 0.88,
-            unit.size * 0.3,
-        )
+        (unit.size * 0.88, unit.size * 0.3)
     };
 
     for (bit, low, thickness, range) in [
-        (UNDERLINE, under, underline_thickness, underline),
+        (UNDERLINE, -depth, underline_thickness, underline),
         (OVERLINE, over, thickness, Some(extent)),
         (LINE_THROUGH, through, thickness, Some(extent)),
     ] {

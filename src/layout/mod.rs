@@ -2616,7 +2616,12 @@ impl<'a> LineMetrics<'a> {
         } else {
             self.honor_annotation_position && style.emphasis_position.after(vertical)
         };
-        let (near, far) = if is_under {
+        let (near, far) = if is_under && !is_ruby {
+            (
+                span.emphasis_edge(size, vertical, base - ascent),
+                base_below,
+            )
+        } else if is_under {
             (base - ascent, base_below)
         } else {
             (ascent, base_above)

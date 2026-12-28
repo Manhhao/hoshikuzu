@@ -122,6 +122,7 @@ pub struct Style {
     pub decoration_thickness: Option<f32>,
     pub is_combined: bool,
     pub emphasis: char,
+    pub emphasis_color: BorderColor,
     pub emphasis_position: computed::TextEmphasisPosition,
     pub orientation: Orientation,
     pub line_break: LineBreak,
@@ -181,6 +182,7 @@ impl Style {
             decoration_thickness: None,
             is_combined: false,
             emphasis: '\0',
+            emphasis_color: BorderColor::Current,
             emphasis_position: computed::TextEmphasisPosition::default(),
             orientation: Orientation::Mixed,
             line_break: LineBreak::Auto,
@@ -232,6 +234,7 @@ impl Style {
             underline_offset: self.underline_offset,
             is_combined: self.is_combined,
             emphasis: self.emphasis,
+            emphasis_color: self.emphasis_color,
             emphasis_position: self.emphasis_position,
             orientation: self.orientation,
             line_break: self.line_break,
@@ -336,6 +339,7 @@ impl Style {
             is_combined: computed.inherited_text.text_combine_upright
                 == computed::TextCombineUpright::All,
             emphasis: emphasis(&computed.inherited_text.text_emphasis_style),
+            emphasis_color: color(&computed.inherited_text.text_emphasis_color),
             emphasis_position: computed.inherited_text.text_emphasis_position,
             orientation: match computed.inherited_box.text_orientation {
                 computed::TextOrientation::Mixed => Orientation::Mixed,

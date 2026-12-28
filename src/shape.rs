@@ -1254,7 +1254,8 @@ impl Shaper {
     ) {
         let style = &span.style;
         let stack = self.fonts.stack_for(style);
-        let (size, mark, color, shift) = (style.font_size, style.emphasis, style.color, span.shift);
+        let (size, mark, shift) = (style.font_size, style.emphasis, span.shift);
+        let color = style.resolve_color(style.emphasis_color);
 
         let at = paragraph.glyphs.len();
         let mut buffer = [0; 4];
@@ -1289,11 +1290,18 @@ impl Shaper {
         let metrics = &self.fonts.faces[face as usize];
 
         let after = self.composition.is_some() && style.emphasis_position.after(self.vertical);
-        let offset = if self.vertical {
-            let offset = size * (1.0 + MARK_SIZE) / 2.0;
-            if after { -offset } else { offset }
-        } else if after {
-            metrics.descent * size - metrics.ascent * size * MARK_SIZE
+        let offset = if after {
+            let (edge, ascent) = if self.vertical {
+                (size / 2.0, 0.5)
+            } else {
+                (
+                    -metrics.descent * size,
+                    self.fonts.faces[mark_face as usize].ascent,
+                )
+            };
+            -span.emphasis_edge(size, self.vertical, edge) - ascent * size * MARK_SIZE
+        } else if self.vertical {
+            size * (1.0 + MARK_SIZE) / 2.0
         } else if self.is_jlreq {
             (1.0 + metrics.ideographic_bottom) * size
                 - metrics.ideographic_bottom * size * MARK_SIZE
