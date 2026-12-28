@@ -178,7 +178,7 @@ properties! {
         "text-emphasis-style" TextEmphasisStyle text_emphasis_style: TextEmphasisStyle = TextEmphasisStyle::parse, TextEmphasisStyle::None;
         "text-emphasis-position" TextEmphasisPosition text_emphasis_position: TextEmphasisPosition = TextEmphasisPosition::parse, TextEmphasisPosition::default();
         "text-emphasis-color" TextEmphasisColor text_emphasis_color: Color = parse_color, Color::CurrentColor;
-        "ruby-position" RubyPosition ruby_position: RubyPosition = RubyPosition::parse, RubyPosition::Over;
+        "ruby-position" RubyPosition ruby_position: RubyPosition = RubyPosition::parse, RubyPosition::Alternate;
     }
     inherited_box InheritedBox true {
         "visibility" Visibility visibility: Visibility = Visibility::parse, Visibility::Visible;

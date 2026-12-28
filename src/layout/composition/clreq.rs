@@ -454,7 +454,7 @@ impl LineRules for Clreq {
                 && !(b == '—' && right.single() && next != Some(b))
                 && (pair.0 == Han || pair.1 == Han)
             {
-                right.gap = Gap::Expandable;
+                right.gap = Gap::Expandable(0.0);
             }
 
             right.can_hang = matches!(pair.0, Han | Western)

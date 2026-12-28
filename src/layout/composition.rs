@@ -1,3 +1,4 @@
+mod annotations;
 mod clreq;
 mod english;
 mod klreq;
@@ -5,10 +6,11 @@ mod shaping;
 
 use super::{ComposedLine, LineInset, expands_line};
 use crate::css::types::{Hyphens, LineBreak, VerticalAlign, WordBreak};
-use crate::settings::{ChinesePunctuation, Composer, Settings};
+use crate::settings::{ChinesePunctuation, Composer, Settings, ZhuyinPosition};
 use crate::shape::Unit;
 use crate::style::{Align, AlignLast, Style, WhiteSpace};
 use crate::tree::{InlineBox, Paragraph};
+pub(crate) use annotations::Annotations;
 use unicode_linebreak::{BreakClass, break_property, linebreaks};
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 use unicode_segmentation::UnicodeSegmentation;
@@ -17,7 +19,7 @@ const EPS: f32 = 0.01;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Mode {
-    Chinese(ChinesePunctuation),
+    Chinese(ChinesePunctuation, ZhuyinPosition),
     Korean,
     English,
 }
@@ -25,7 +27,10 @@ pub(crate) enum Mode {
 impl Mode {
     pub(crate) fn for_settings(settings: &Settings) -> Option<Self> {
         match settings.composer {
-            Composer::Clreq => Some(Self::Chinese(settings.chinese.punctuation)),
+            Composer::Clreq => Some(Self::Chinese(
+                settings.chinese.punctuation,
+                settings.chinese.zhuyin,
+            )),
             Composer::Klreq => Some(Self::Korean),
             Composer::English => Some(Self::English),
             Composer::Jlreq | Composer::WebKit => None,
@@ -34,7 +39,7 @@ impl Mode {
 
     pub(crate) fn rotates(self, ch: char) -> bool {
         match self {
-            Self::Chinese(_) => clreq::rotates(ch),
+            Self::Chinese(..) => clreq::rotates(ch),
             Self::Korean => klreq::rotates(ch),
             Self::English => false,
         }
@@ -42,7 +47,7 @@ impl Mode {
 
     pub(crate) fn punctuation(self) -> Option<ChinesePunctuation> {
         match self {
-            Self::Chinese(punctuation) => Some(punctuation),
+            Self::Chinese(punctuation, _) => Some(punctuation),
             Self::Korean | Self::English => None,
         }
     }
@@ -52,6 +57,7 @@ pub(super) struct ParagraphComposer<'a> {
     pub text: &'a str,
     pub source: &'a Paragraph,
     pub units: &'a [Unit],
+    pub annotations: &'a Annotations,
     pub block: &'a Style,
     pub settings: &'a Settings,
     pub vertical: bool,
@@ -94,7 +100,7 @@ enum LineEnd {
 #[derive(Clone, Copy, PartialEq)]
 enum Gap {
     Solid,
-    Expandable,
+    Expandable(f32),
     Fixed(f32),
     Trim(f32),
     Mixed { natural: f32, width: f32 },
@@ -103,9 +109,9 @@ enum Gap {
 impl Gap {
     fn width(self) -> f32 {
         match self {
-            Gap::Solid | Gap::Expandable => 0.0,
+            Gap::Solid => 0.0,
             Gap::Trim(amount) => -amount,
-            Gap::Fixed(width) | Gap::Mixed { width, .. } => width,
+            Gap::Fixed(width) | Gap::Expandable(width) | Gap::Mixed { width, .. } => width,
         }
     }
 
@@ -373,7 +379,7 @@ fn apply_wrapping(
                 right.before = Break::Allowed;
             } else {
                 right.before = Break::Prohibited;
-                if right.gap == Gap::Expandable {
+                if matches!(right.gap, Gap::Expandable(_)) {
                     right.gap = Gap::Solid;
                 }
             }
@@ -474,7 +480,7 @@ impl ParagraphComposer<'_> {
         insets: &[LineInset],
     ) -> Vec<ComposedLine> {
         let rules: &dyn LineRules = match mode {
-            Mode::Chinese(_) => &clreq::Clreq {
+            Mode::Chinese(..) => &clreq::Clreq {
                 options: self.settings.chinese,
                 vertical: self.vertical,
                 hanging_room: self.settings.hanging.then_some(self.hanging_room),
@@ -483,6 +489,7 @@ impl ParagraphComposer<'_> {
             Mode::English => &english::English,
         };
         let mut items = self.items(rules);
+        self.annotations.adjust(&mut items);
         let mut lines = Vec::new();
         let mut start = 0;
         while start < items.len() {
@@ -494,7 +501,7 @@ impl ParagraphComposer<'_> {
                 let inset = insets.get(lines.len()).copied().unwrap_or_default();
                 let available = length - inset.start - inset.end;
                 let indent = if lines.is_empty() {
-                    self.block.text_indent.resolve(available)
+                    self.annotations.indent(self.block.text_indent, available)
                 } else {
                     0.0
                 };
@@ -752,10 +759,12 @@ fn expand_words(items: &mut [Item], extra: f32) -> bool {
 fn expand_gaps(items: &mut [Item], extra: f32) {
     let count = items
         .iter()
-        .filter(|item| item.gap == Gap::Expandable)
+        .filter(|item| matches!(item.gap, Gap::Expandable(_)))
         .count();
-    for item in items.iter_mut().filter(|item| item.gap == Gap::Expandable) {
-        item.gap = Gap::Fixed(extra / count as f32);
+    for item in items {
+        if let Gap::Expandable(width) = &mut item.gap {
+            *width += extra / count as f32;
+        }
     }
 }
 

@@ -103,8 +103,15 @@ pub enum MixedSpacing {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ZhuyinPosition {
+    Right,
+    Above,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ChineseSettings {
     pub punctuation: ChinesePunctuation,
+    pub zhuyin: ZhuyinPosition,
     pub prohibition: ChineseProhibition,
     pub mixed_spacing: MixedSpacing,
     pub avoid_orphan: bool,
@@ -114,6 +121,7 @@ impl Default for ChineseSettings {
     fn default() -> Self {
         Self {
             punctuation: ChinesePunctuation::Auto,
+            zhuyin: ZhuyinPosition::Right,
             prohibition: ChineseProhibition::Auto,
             mixed_spacing: MixedSpacing::Flexible,
             avoid_orphan: true,

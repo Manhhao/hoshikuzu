@@ -2117,6 +2117,7 @@ impl LayoutPass<'_> {
                 text: &self.tree.text,
                 source,
                 units: &paragraph.units,
+                annotations: &paragraph.annotations,
                 block,
                 settings,
                 vertical,
@@ -2175,7 +2176,7 @@ struct LineMetrics<'a> {
     paragraph: &'a Paragraph,
     vertical: bool,
     is_jlreq: bool,
-    honor_emphasis_position: bool,
+    honor_annotation_position: bool,
     contains_glyphs: bool,
     primary_faces: Vec<FaceId>,
     edge_aligned: Vec<EdgeAligned>,
@@ -2270,7 +2271,7 @@ impl<'a> LineMetrics<'a> {
             paragraph,
             vertical,
             is_jlreq,
-            honor_emphasis_position: composition::Mode::for_settings(settings).is_some(),
+            honor_annotation_position: composition::Mode::for_settings(settings).is_some(),
             contains_glyphs,
             primary_faces,
             edge_aligned,
@@ -2411,7 +2412,7 @@ impl<'a> LineMetrics<'a> {
                 continue;
             }
 
-            if !unit.annotation_glyphs.is_empty() {
+            if !unit.annotation_glyphs.is_empty() && !paragraph.annotations.has_column(unit) {
                 let (above, below) =
                     self.annotation_extent(faces, paragraph, unit, face, is_first_line);
                 over = over.max(above + span.shift);
@@ -2441,6 +2442,7 @@ impl<'a> LineMetrics<'a> {
             under += top - height;
         }
 
+        let (over, under) = paragraph.annotations.line_extent(over, under);
         (over, under, inks)
     }
 
@@ -2585,14 +2587,14 @@ impl<'a> LineMetrics<'a> {
             (ascent + half_leading, base - ascent + half_leading)
         };
         let is_under = if is_ruby {
-            !vertical
-                && !self.is_jlreq
+            !self.is_jlreq
+                && (!vertical || self.honor_annotation_position)
                 && self.paragraph.rubies.iter().any(|ruby| {
                     ruby.base.start == unit.text.start
-                        && ruby.style.ruby_position == RubyPosition::Under
+                        && ruby.position(self.honor_annotation_position) == RubyPosition::Under
                 })
         } else {
-            self.honor_emphasis_position && style.emphasis_position.after(vertical)
+            self.honor_annotation_position && style.emphasis_position.after(vertical)
         };
         let (near, far) = if is_under {
             (base - ascent, base_below)

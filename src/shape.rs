@@ -240,6 +240,7 @@ pub struct ShapedParagraph {
     pub rubies: Vec<ShapedRuby>,
     pub reading_units: Vec<(Range<u32>, u32, f32)>,
     pub reading_atoms: Vec<(u32, u32, u32)>,
+    pub(crate) annotations: composition::Annotations,
     pub input: Input,
     shaped_runs: ParagraphRuns,
 }
@@ -1375,7 +1376,21 @@ impl Shaper {
                     self.kern(&tree.readings, &ruby.reading, &mut reading);
                 }
 
-                let reading_length: f32 = reading.units.iter().map(|part| part.advance).sum();
+                let zhuyin = self.composition.and_then(|mode| {
+                    paragraph.annotations.prepare(
+                        mode,
+                        tree,
+                        ruby,
+                        &reading,
+                        paragraph.units.len(),
+                        self.vertical,
+                    )
+                });
+                let reading_length = if zhuyin.is_some() {
+                    unit.advance
+                } else {
+                    reading.units.iter().map(|part| part.advance).sum()
+                };
                 let reading_size = reading
                     .units
                     .iter()
@@ -1398,21 +1413,26 @@ impl Shaper {
                     unit.overhang = (reading_size / 2.0).min(expansion / 2.0);
                 }
 
-                let (reading_glyphs, reading_extent) = self.place_reading(
-                    paragraph,
-                    &reading,
-                    ruby,
-                    source,
-                    &unit,
-                    (advance, reading_length, reading_size),
-                );
+                let (reading_glyphs, reading_extent) = if let Some(zhuyin) = zhuyin {
+                    unit.annotation_size = zhuyin.height(unit.size);
+                    zhuyin.place(&mut self.fonts, paragraph, &reading, &tree.readings, &unit)
+                } else {
+                    unit.annotation_size = reading_size;
+                    self.place_reading(
+                        paragraph,
+                        &reading,
+                        ruby,
+                        source,
+                        &unit,
+                        (advance, reading_length, reading_size),
+                    )
+                };
                 for k in unit.glyphs.clone().chain(reading_glyphs.clone()) {
                     paragraph.glyphs[k as usize].inline_offset += lead;
                 }
                 unit.atom_offset += lead;
 
                 unit.annotation_glyphs = reading_glyphs;
-                unit.annotation_size = reading_size;
                 unit.reading_extent = reading_extent;
                 unit.base_advance = unit.advance;
                 unit.advance = lead + advance + trail;
@@ -1496,11 +1516,17 @@ impl Shaper {
                     (extent.0.max(size + rise), extent.1.max(-rise))
                 });
 
+        let under = ruby.position(self.composition.is_some()) == RubyPosition::Under;
         let offset = if self.vertical {
-            (unit.size + reading_size) / 2.0
+            let distance = (unit.size + reading_size) / 2.0;
+            if under && self.composition.is_some() {
+                -distance
+            } else {
+                distance
+            }
         } else {
             let base_extent = self.extent(&source.spans[unit.span as usize].style, 0.0);
-            match ruby.style.ruby_position == RubyPosition::Under && !self.is_jlreq {
+            match under {
                 true => -(base_extent.1 + reading_extent.0),
                 false => base_extent.0 + reading_extent.1,
             }

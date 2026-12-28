@@ -182,7 +182,7 @@ impl Style {
             emphasis_position: computed::TextEmphasisPosition::default(),
             orientation: Orientation::Mixed,
             line_break: LineBreak::Auto,
-            ruby_position: RubyPosition::Over,
+            ruby_position: RubyPosition::Alternate,
             word_break: WordBreak::Normal,
             hyphens: computed::Hyphens::Manual,
             break_word: false,

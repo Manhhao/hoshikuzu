@@ -50,7 +50,7 @@ impl Mode {
 
         if vertical
             && (self == Self::Korean
-                || matches!(self, Self::Chinese(_)) && text.contains(['“', '‘']))
+                || matches!(self, Self::Chinese(..)) && text.contains(['“', '‘']))
         {
             self.vertical_forms(text, start, face)
         } else {

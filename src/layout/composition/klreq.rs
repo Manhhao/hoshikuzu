@@ -198,7 +198,7 @@ impl LineRules for Klreq {
                     || matches!(pair.0, Hangul | Hanja) && western(b)
                     || matches!(pair.1, Hangul | Hanja) && western(a))
             {
-                right.gap = Gap::Expandable;
+                right.gap = Gap::Expandable(0.0);
             }
         }
     }

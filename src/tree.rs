@@ -1,4 +1,4 @@
-use crate::css::types::VerticalAlign;
+use crate::css::types::{RubyPosition, VerticalAlign};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -86,6 +86,16 @@ pub struct Ruby {
     pub reading_style: Arc<Style>,
     pub outer_lead: f32,
     pub base_trail: f32,
+}
+
+impl Ruby {
+    pub(crate) fn position(&self, use_reading_style: bool) -> RubyPosition {
+        if use_reading_style {
+            self.reading_style.ruby_position
+        } else {
+            self.style.ruby_position
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
