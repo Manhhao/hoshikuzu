@@ -568,7 +568,10 @@ pub fn items_into(
 // §3.2.6, A.24
 fn group_numerals(items: &mut [Item]) {
     let digit = |item: &Item| {
-        item.class == WESTERN && item.first_char.is_ascii_digit() && item.char_count == 1
+        is_western(item)
+            && item.first_char.is_ascii_digit()
+            && item.char_count == 1
+            && item.advance < item.size - EPS
     };
     let mut i = 0;
     while i < items.len() {
@@ -588,7 +591,7 @@ fn group_numerals(items: &mut [Item]) {
                 items[i].first_char,
                 ' ' | ',' | '\u{2009}' | '\u{00a0}' | '\u{202f}'
             )
-            && matches!(items[i].class, WESTERN_SPACE | WESTERN)
+            && matches!(items[i].class, WESTERN_SPACE | WESTERN | IDEOGRAPH)
             && items[i + 1..i + 4].iter().all(digit)
             && !items.get(i + 4).is_some_and(digit)
         {
@@ -598,7 +601,7 @@ fn group_numerals(items: &mut [Item]) {
             continue;
         }
         if i + 1 < items.len()
-            && items[i].class == WESTERN
+            && is_western(&items[i])
             && items[i].first_char == '.'
             && digit(&items[i + 1])
         {
