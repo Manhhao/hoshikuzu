@@ -215,6 +215,10 @@ fn han(ch: char) -> bool {
         '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{2fa1f}' | '\u{30000}'..='\u{3347f}')
 }
 
+fn numeral(ch: char) -> bool {
+    digit(ch) || "零〇一二三四五六七八九十百千萬万億亿兆壹貳贰參叁肆伍陸陆柒捌玖拾佰仟".contains(ch)
+}
+
 fn digit(ch: char) -> bool {
     ch.is_ascii_digit() || ('０'..='９').contains(&ch)
 }
@@ -314,6 +318,7 @@ fn apply_wrapping(
     block: &Style,
     rules: &dyn LineRules,
 ) {
+    keep_annotations(items, &source.boxes);
     let offset = source.text.start;
     let mut graphemes = text
         .grapheme_indices(true)
@@ -401,7 +406,6 @@ fn apply_wrapping(
             right.before = Break::Emergency;
         }
     }
-    keep_annotations(items, &source.boxes);
 }
 
 fn keep_annotations(items: &mut [Item], boxes: &[InlineBox]) {
@@ -413,16 +417,16 @@ fn keep_annotations(items: &mut [Item], boxes: &[InlineBox]) {
             continue;
         }
         let start = items.partition_point(|item| item.unit.text.start < b.text.start);
-        let mut in_number = true;
+        let mut in_number = false;
         for item in items[start..]
             .iter_mut()
             .take_while(|item| item.unit.text.start < b.text.end)
         {
-            if item.unit.text.start == b.text.start || in_number && item.first.is_alphanumeric() {
+            if item.unit.text.start == b.text.start || in_number && numeral(item.first) {
                 item.gap = Gap::Solid;
                 item.before = Break::Prohibited;
             }
-            in_number = item.last.is_alphanumeric();
+            in_number = numeral(item.last);
         }
     }
 }
@@ -498,7 +502,7 @@ impl ParagraphComposer<'_> {
                 vertical: self.vertical,
                 hanging_room: self.settings.hanging.then_some(self.hanging_room),
             },
-            Mode::Korean => &klreq::Klreq(self.settings.korean),
+            Mode::Korean => &self.settings.korean,
             Mode::English => &english::English,
         };
         let mut items = self.items(rules);
