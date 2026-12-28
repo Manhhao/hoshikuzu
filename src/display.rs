@@ -3,8 +3,8 @@ use std::ops::Range;
 use rustc_hash::FxHashSet;
 
 use crate::font::FaceId;
-use crate::layout::{Layout, Line, for_each_pen, glyph_shift};
-use crate::settings::{FuriganaMode, Settings};
+use crate::layout::{Layout, Line, composition, for_each_pen, glyph_shift};
+use crate::settings::{Composer, FuriganaMode, Settings};
 use crate::shape::{Role, ShapedParagraph, Unit};
 use crate::style::{LINE_THROUGH, OVERLINE, READER_TEXT, UNDERLINE};
 use crate::tree::{InlineBox, Span, Tree};
@@ -173,13 +173,21 @@ fn slice(
                 list.reading_bars.push((unit.text.clone(), bar));
             }
 
+            let span = &source.spans[unit.span as usize];
+            let underline =
+                if settings.composer == Composer::Clreq && span.decoration & UNDERLINE != 0 {
+                    composition::underline(source, &paragraph.units, &pens, n)
+                } else {
+                    Some((pen, advance))
+                };
             add_decorations(
                 &mut list,
                 line,
                 unit,
-                &source.spans[unit.span as usize],
+                span,
                 origin,
                 (pen, advance),
+                underline,
             );
         }
 
@@ -488,7 +496,8 @@ fn add_decorations(
     unit: &Unit,
     span: &Span,
     origin: (f32, f32),
-    (pen, advance): (f32, f32),
+    extent: (f32, f32),
+    underline: Option<(f32, f32)>,
 ) {
     if span.decoration == 0 || unit.is_hard_break || unit.atom != 0 {
         return;
@@ -511,12 +520,14 @@ fn add_decorations(
         )
     };
 
-    for (bit, low, thickness) in [
-        (UNDERLINE, under, underline_thickness),
-        (OVERLINE, over, thickness),
-        (LINE_THROUGH, through, thickness),
+    for (bit, low, thickness, range) in [
+        (UNDERLINE, under, underline_thickness, underline),
+        (OVERLINE, over, thickness, Some(extent)),
+        (LINE_THROUGH, through, thickness, Some(extent)),
     ] {
-        if span.decoration & bit != 0 {
+        if span.decoration & bit != 0
+            && let Some((pen, advance)) = range
+        {
             let low = low + span.shift + span.relative_offset.1 + line.aligned_shift(&unit.text);
             list.rects.push(rect_on_line(
                 line,

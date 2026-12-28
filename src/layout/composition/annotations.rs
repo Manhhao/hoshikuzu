@@ -4,7 +4,8 @@ use crate::font::Fonts;
 use crate::geom::Rect;
 use crate::settings::ZhuyinPosition;
 use crate::shape::{Glyph, ShapedParagraph, Unit};
-use crate::tree::{Ruby, Tree};
+use crate::style::UNDERLINE;
+use crate::tree::{Paragraph, Ruby, Tree};
 use std::ops::Range;
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
@@ -297,4 +298,57 @@ impl Zhuyin {
             (unit.annotation_size, 0.0),
         )
     }
+}
+
+pub(crate) fn underline(
+    source: &Paragraph,
+    units: &[Unit],
+    pens: &[(usize, f32, f32)],
+    index: usize,
+) -> Option<(f32, f32)> {
+    let unit = &units[pens[index].0];
+    let span = &source.spans[unit.span as usize];
+    let owner = |unit: &Unit| {
+        source
+            .boxes
+            .iter()
+            .find(|b| b.style.decoration & UNDERLINE != 0 && b.text.contains(&unit.text.start))
+            .map(|b| b.element)
+    };
+    let adjacent = |n: usize| {
+        let other = &units[pens[n].0];
+        let neighbor = &source.spans[other.span as usize];
+        if other.is_hard_break || other.atom != 0 || neighbor.decoration & UNDERLINE == 0 {
+            return None;
+        }
+        Some(
+            unit.span == other.span
+                || owner(unit) == owner(other)
+                    && unit.size == other.size
+                    && span.decoration_color == neighbor.decoration_color
+                    && span.decoration_thickness == neighbor.decoration_thickness
+                    && span.underline_offset == neighbor.underline_offset
+                    && span.relative_offset == neighbor.relative_offset
+                    && span.shift == neighbor.shift,
+        )
+    };
+    let (_, mut start, _) = pens[index];
+    if index > 0
+        && pens[index - 1].1 <= start
+        && let Some(same) = adjacent(index - 1)
+    {
+        if same {
+            return None;
+        }
+        start += unit.size / 8.0;
+    }
+    let mut end = index;
+    while end + 1 < pens.len() && pens[end + 1].1 >= pens[end].1 && adjacent(end + 1) == Some(true)
+    {
+        end += 1;
+    }
+    let (_, at, advance) = pens[end];
+    let trim = end + 1 < pens.len() && adjacent(end + 1) == Some(false);
+    let width = at + advance - start - if trim { unit.size / 8.0 } else { 0.0 };
+    (width > 0.0).then_some((start, width))
 }

@@ -10,7 +10,7 @@ use crate::settings::{ChinesePunctuation, Composer, Settings, ZhuyinPosition};
 use crate::shape::Unit;
 use crate::style::{Align, AlignLast, Style, WhiteSpace};
 use crate::tree::{InlineBox, Paragraph};
-pub(crate) use annotations::Annotations;
+pub(crate) use annotations::{Annotations, underline};
 use unicode_linebreak::{BreakClass, break_property, linebreaks};
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 use unicode_segmentation::UnicodeSegmentation;
