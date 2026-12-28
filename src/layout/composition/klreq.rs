@@ -12,28 +12,68 @@ pub(super) fn hangul(ch: char) -> bool {
         '\u{ffa0}'..='\u{ffdc}')
 }
 
-pub(super) fn vertical_stop(
-    ch: char,
-    before: char,
-    after: Option<char>,
+#[derive(Default)]
+pub(super) struct Context {
     local: bool,
-) -> Option<char> {
-    if !(hangul(before)
-        || han(before)
-        || "）’”」』".contains(before)
-        || local && (")]}>".contains(before) || suffix(before) || digit(before)))
-    {
-        return None;
-    }
-    if digit(before) && after.is_some_and(digit) {
-        return None;
-    }
-    match ch {
-        '.' | '．' if after.is_some_and(|c| c == '.' || c == '．' || c.is_ascii_alphanumeric()) => {
-            None
+    parentheses: Vec<bool>,
+}
+
+impl Context {
+    pub(super) fn advance(&mut self, ch: char, vertical: bool) {
+        match ch {
+            '\n' | '\r' | '\u{2028}' | '\u{2029}' => {
+                self.local = false;
+                self.parentheses.clear();
+            }
+            '(' | '[' | '{' | '（' | '［' | '“' | '‘' | '「' | '『' => {
+                self.parentheses.push(self.local);
+                self.local = false;
+            }
+            ')' | ']' | '}' | '）' | '］' | '”' | '’' | '」' | '』' => {
+                self.local |= self.parentheses.pop().unwrap_or(false);
+            }
+            _ if hangul(ch) || vertical && han(ch) => self.local = true,
+            _ if ch.is_ascii_alphabetic() => self.local = false,
+            _ => (),
         }
-        '.' | '．' => Some('。'),
-        _ => Some('、'),
+    }
+
+    pub(super) fn stop(
+        &self,
+        ch: char,
+        before: char,
+        following: &str,
+        vertical: bool,
+    ) -> Option<char> {
+        if !vertical {
+            return self.local.then_some(if ch == '。' { '.' } else { ',' });
+        }
+        let after = following.chars().next();
+        if digit(before) {
+            if after.is_some_and(digit)
+                || !self.local
+                    && !following
+                        .trim_start_matches([' ', '\t'])
+                        .starts_with(hangul)
+            {
+                return None;
+            }
+        } else if !(hangul(before)
+            || han(before)
+            || "）’”」』".contains(before)
+            || self.local && (")]}>".contains(before) || suffix(before)))
+        {
+            return None;
+        }
+        match ch {
+            '.' | '．'
+                if after.is_some_and(|c| c == '.' || c == '．' || c.is_ascii_alphanumeric()) =>
+            {
+                None
+            }
+            '.' | '．' => Some('。'),
+            _ => Some('、'),
+        }
     }
 }
 
@@ -121,7 +161,7 @@ impl LineRules for KoreanSettings {
                 item.minimum = item.width - space.max(0.0) * (1.0 - self.minimum_word_spacing);
             } else if items[i].single()
                 && !items[i].in_word
-                && matches!(ch, '“' | '‘' | '”' | '’' | '·' | ':' | ';')
+                && matches!(class(ch), Open | Close | Middle)
             {
                 let before = i > 0
                     && matches!(

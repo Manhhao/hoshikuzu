@@ -35,7 +35,7 @@ impl Mode {
                 if rubies.get(i).is_some_and(|ruby| ruby.base.contains(&at)) {
                     return None;
                 }
-            } else if span.style.orientation == Orientation::Sideways
+            } else if vertical && span.style.orientation == Orientation::Sideways
                 || text[(at - start) as usize..]
                     .chars()
                     .nth(1)
@@ -48,11 +48,13 @@ impl Mode {
             fonts.covers(face, ch).then_some((ch, face))
         };
 
-        if vertical
-            && (self == Self::Korean
-                || matches!(self, Self::Chinese(..)) && text.contains(['“', '‘']))
-        {
-            self.vertical_forms(text, start, face)
+        let punctuation = match self {
+            Self::Chinese(..) => vertical && text.contains(['“', '‘']),
+            Self::Korean => vertical || text.contains(['「', '『', '。', '、']),
+            Self::English => false,
+        };
+        if punctuation {
+            self.punctuation_forms(text, start, vertical, face)
         } else {
             for (i, _) in text.match_indices('\u{ad}') {
                 let at = start + i as u32;
@@ -64,59 +66,52 @@ impl Mode {
         }
     }
 
-    pub(super) fn vertical_forms(
+    pub(super) fn punctuation_forms(
         self,
         text: &str,
         start: u32,
+        vertical: bool,
         mut resolve: impl FnMut(u32, char) -> Option<(char, FaceId)>,
     ) -> FxHashMap<u32, (char, FaceId)> {
         let mut forms = FxHashMap::default();
         let mut opens = Vec::new();
         let mut last_local = None;
-        let mut local_run = false;
+        let mut korean = klreq::Context::default();
         let mut previous = None;
         let mut chars = text.char_indices().peekable();
         while let Some((i, ch)) = chars.next() {
             let at = start + i as u32;
             let before = previous.replace(ch);
-            if han(ch) || self == Self::Korean && klreq::hangul(ch) {
-                last_local = Some(at);
-                local_run = true;
+            if ch == '’'
+                && before
+                    .zip(chars.peek().copied())
+                    .is_some_and(|(a, (_, b))| internal_punctuation(a, ch, b))
+            {
                 continue;
             }
-            if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}' | '“' | '‘')
-                || ch.is_ascii_alphabetic()
-            {
-                local_run = false;
+            if self == Self::Korean {
+                korean.advance(ch, vertical);
             }
-            match ch {
-                '\u{ad}' => {
+            if vertical && han(ch) || self == Self::Korean && klreq::hangul(ch) {
+                last_local = Some(at);
+                continue;
+            }
+            match (vertical, ch) {
+                (_, '\u{ad}') => {
                     if let Some(hyphen) = resolve(at, '-') {
                         forms.insert(at, hyphen);
                     }
                 }
-                '“' | '‘' => {
-                    let (closing, form) = if ch == '“' {
-                        ('”', '『')
-                    } else {
-                        ('’', '「')
-                    };
-                    opens.push((closing, at, resolve(at, form)));
-                }
-                '”' | '’' => {
-                    if ch == '’'
-                        && before
-                            .zip(chars.peek().copied())
-                            .is_some_and(|(a, (_, b))| internal_punctuation(a, ch, b))
-                    {
-                        continue;
-                    }
-                    let Some((_, open, opening)) =
-                        opens.pop_if(|&mut (expected, _, _)| ch == expected)
+                (true, '“') => opens.push(('”', '』', at, resolve(at, '『'))),
+                (true, '‘') => opens.push(('’', '」', at, resolve(at, '「'))),
+                (false, '「') => opens.push(('」', '’', at, resolve(at, '‘'))),
+                (false, '『') => opens.push(('』', '”', at, resolve(at, '“'))),
+                (true, '”' | '’') | (false, '」' | '』') => {
+                    let Some((_, closing, open, opening)) =
+                        opens.pop_if(|&mut (expected, _, _, _)| ch == expected)
                     else {
                         continue;
                     };
-                    let closing = if ch == '”' { '』' } else { '」' };
                     if let Some(opening) = opening
                         && last_local.is_some_and(|pos| pos > open)
                         && let Some(closing) = resolve(at, closing)
@@ -125,14 +120,10 @@ impl Mode {
                         forms.insert(at, closing);
                     }
                 }
-                '.' | ',' | '．' | '，' if self == Self::Korean => {
+                (true, '.' | ',' | '．' | '，') | (false, '。' | '、') if self == Self::Korean => {
                     if let Some(before) = before
-                        && let Some(stop) = klreq::vertical_stop(
-                            ch,
-                            before,
-                            chars.peek().map(|&(_, c)| c),
-                            local_run,
-                        )
+                        && let Some(stop) =
+                            korean.stop(ch, before, &text[i + ch.len_utf8()..], vertical)
                         && let Some(stop) = resolve(at, stop)
                     {
                         forms.insert(at, stop);
