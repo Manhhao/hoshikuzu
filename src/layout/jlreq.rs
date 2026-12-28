@@ -77,6 +77,8 @@ mod expansion_note {
     pub const ORNAMENTED_COMPLEXES: u8 = 5;
     pub const SIMPLE_RUBY_COMPLEXES: u8 = 6;
     pub const JUKUGO_RUBY_COMPLEXES: u8 = 7;
+    pub const ABBREVIATION_AFTER_NUMERAL: u8 = 8;
+    pub const WESTERN_AFTER_NUMERAL: u8 = 9;
     pub const ABBREVIATION_AFTER_WESTERN: u8 = 10;
     pub const TATE_CHU_YOKO_RUNS: u8 = 12;
 }
@@ -850,6 +852,15 @@ fn expansion(
             | expansion_note::JUKUGO_RUBY_COMPLEXES
             | expansion_note::TATE_CHU_YOKO_RUNS,
         ) if !same_complex && !inseparable => quarter_em,
+        // C.2 note 9, E.2 note 8
+        (
+            CellKind::Note,
+            expansion_note::ABBREVIATION_AFTER_NUMERAL | expansion_note::WESTERN_AFTER_NUMERAL,
+        ) if matches!(after.first_char, '%' | '％')
+            && matches!(options.kinsoku, Kinsoku::Loose | Kinsoku::Newspaper) =>
+        {
+            quarter_em
+        }
         // E.2 note 10
         (CellKind::Note, expansion_note::ABBREVIATION_AFTER_WESTERN)
             if !before.last_char.is_ascii_digit() =>
