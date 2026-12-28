@@ -383,13 +383,15 @@ pub struct LineAudit {
     pub prohibited_start: bool,
     pub prohibited_end: bool,
     pub broken_sequence: bool,
+    pub justified: bool,
     pub has_no_gap: bool,
 }
 
 #[cfg(feature = "tools")]
 impl LineAudit {
-    fn new(has_no_gap: bool) -> LineAudit {
+    fn new(justified: bool, has_no_gap: bool) -> LineAudit {
         LineAudit {
+            justified,
             has_no_gap,
             ..LineAudit::default()
         }
@@ -402,7 +404,7 @@ pub struct LineAudit {}
 
 #[cfg(not(feature = "tools"))]
 impl LineAudit {
-    fn new(_: bool) -> LineAudit {
+    fn new(_: bool, _: bool) -> LineAudit {
         LineAudit {}
     }
 }
@@ -2067,7 +2069,7 @@ impl<'a> ParagraphComposer<'a> {
             follows_break,
             hangs: hanging_mark.is_some(),
             overflows,
-            audit: LineAudit::new(need > EPS),
+            audit: LineAudit::new(justifies, need > EPS),
         }
     }
 
