@@ -162,6 +162,8 @@ properties! {
         "color" Color color: Color = parse_color, Color::Rgba(Rgba::BLACK);
         "text-align" TextAlign text_align: TextAlign = parse_text_align, TextAlign::Start;
         "text-align-last" TextAlignLast text_align_last: TextAlignLast = TextAlignLast::parse, TextAlignLast::Auto;
+        "orphans" Orphans orphans: i32 = parse_line_count, 2;
+        "widows" Widows widows: i32 = parse_line_count, 2;
         "text-indent" TextIndent text_indent: LengthPercentage = parse_any_lp, ZERO;
         "text-transform" TextTransform text_transform: TextTransform = TextTransform::parse, TextTransform::None;
         "white-space-collapse" WhiteSpaceCollapse white_space_collapse: WhiteSpaceCollapse = WhiteSpaceCollapse::parse, WhiteSpaceCollapse::Collapse;

@@ -134,6 +134,11 @@ pub fn parse_integer<'i>(input: &mut Parser<'i>, _: &Context) -> Result<i32, Err
     Ok(input.expect_integer()?)
 }
 
+pub fn parse_line_count<'i>(input: &mut Parser<'i>, _: &Context) -> Result<i32, Error> {
+    let count = input.expect_integer()?;
+    (count > 0).then_some(count).ok_or_else(invalid)
+}
+
 pub fn parse_opacity<'i>(input: &mut Parser<'i>, _: &Context) -> Result<f32, Error> {
     Ok(parse_number_or_percentage(input)?.clamp(0.0, 1.0))
 }

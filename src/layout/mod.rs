@@ -565,7 +565,7 @@ impl FormattingContext {
             start,
             end: self.cursor,
             starts_page: piece.starts_page,
-            keeps_with_next: piece.keeps_with_next,
+            keeps_with_next: last.keeps_with_next,
             is_blank,
             overflow,
             room: last.room + self.cursor - last.end,
@@ -1859,6 +1859,7 @@ impl LayoutPass<'_> {
                 .fold(0.0, f32::max)
         });
 
+        let line_count = lines.len();
         for (n, (range, is_last, composed)) in lines.into_iter().enumerate() {
             context.has_wrapped |= !is_last && !units[range.end - 1].is_hard_break;
 
@@ -1871,7 +1872,12 @@ impl LayoutPass<'_> {
                 line_units,
                 n == 0 && inset.before == 0.0,
             );
-            let align = line_align(block, is_last);
+            let align = match &composed {
+                Some(line) if !settings.is_jlreq() => {
+                    composition::line_align(block, line, settings.expand_lines)
+                }
+                _ => line_align(block, is_last),
+            };
             let (inline_start, expansion, extent) = match (&composed, widest) {
                 (Some(composed), Some(widest)) => {
                     let width = composed.indent + composed.width;
@@ -1991,6 +1997,9 @@ impl LayoutPass<'_> {
 
             let piece = context.pieces.last_mut().unwrap();
             piece.is_blank = is_blank;
+            if self.shaper.composition.is_some() && n + 1 < line_count {
+                piece.keeps_with_next = n + 1 < block.orphans || line_count - n - 1 < block.widows;
+            }
             (piece.overflow, piece.room) = (overflow, piece.end - atoms_end);
             context.inline_end = context.inline_end.max(extent);
             context.cursor += over + under;

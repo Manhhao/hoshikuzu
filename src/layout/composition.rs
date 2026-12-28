@@ -7,7 +7,7 @@ use super::{ComposedLine, LineInset, expands_line};
 use crate::css::types::{Hyphens, LineBreak, VerticalAlign, WordBreak};
 use crate::settings::{ChinesePunctuation, Composer, Settings};
 use crate::shape::Unit;
-use crate::style::{AlignLast, Style, WhiteSpace};
+use crate::style::{Align, AlignLast, Style, WhiteSpace};
 use crate::tree::{InlineBox, Paragraph};
 use unicode_linebreak::{BreakClass, break_property, linebreaks};
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
@@ -565,11 +565,7 @@ impl ParagraphComposer<'_> {
         let available = line.length - line.indent;
         let hang_spaces = !line.is_last || width + spaces > available + EPS;
         let width = if hang_spaces { width } else { width + spaces };
-        let justify = if line.is_last {
-            self.block.text_align_last == AlignLast::Justify
-        } else {
-            expands_line(self.block.text_align, self.settings.expand_lines)
-        };
+        let justify = justifies(self.block, line.is_last, self.settings.expand_lines);
         if width > available + EPS {
             rules.reduce(content, width - available);
         } else if justify && width < available - EPS {
@@ -593,6 +589,25 @@ impl ParagraphComposer<'_> {
         line.width = pen - line.indent - if hang_spaces { spaces } else { 0.0 };
         line.overflows = line.width > available + EPS;
     }
+}
+
+fn justifies(block: &Style, is_last: bool, expand_lines: bool) -> bool {
+    if is_last {
+        block.text_align_last == AlignLast::Justify
+    } else {
+        expands_line(block.text_align, expand_lines)
+    }
+}
+
+pub(super) fn line_align(block: &Style, line: &ComposedLine, expand_lines: bool) -> Align {
+    if line.width + line.indent < line.length - EPS && justifies(block, line.is_last, expand_lines)
+    {
+        return match super::line_align(block, true) {
+            Align::Justify => Align::Center,
+            align => align,
+        };
+    }
+    super::line_align(block, line.is_last)
 }
 
 fn fit(items: &[Item], limit: f32) -> (usize, LineEnd) {
