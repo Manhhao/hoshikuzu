@@ -742,6 +742,14 @@ impl Shaper {
         }
     }
 
+    fn base_spans<'a>(&self, source: &'a Paragraph) -> std::borrow::Cow<'a, [Span]> {
+        if self.is_jlreq {
+            jlreq::warichu::spans(source)
+        } else {
+            std::borrow::Cow::Borrowed(&source.spans)
+        }
+    }
+
     pub fn shape_paragraph(
         &mut self,
         tree: &Tree,
@@ -765,7 +773,8 @@ impl Shaper {
             input,
             ..ShapedParagraph::default()
         };
-        self.push_units(&mut paragraph, &tree.text, &source.spans, Role::Base);
+        let spans = self.base_spans(source);
+        self.push_units(&mut paragraph, &tree.text, &spans, Role::Base);
         self.mark_breaks(
             &tree.text[source.text.start as usize..source.text.end as usize],
             source,
@@ -1525,7 +1534,13 @@ impl Shaper {
                 true => Levels::default(),
             };
             let runs = self.split_into_runs(&tree.text, &paragraph.spans, &levels);
-            self.collect_keys(&tree.text, &runs, &paragraph.spans, &mut keys, &mut seen);
+            self.collect_keys(
+                &tree.text,
+                &runs,
+                &self.base_spans(paragraph),
+                &mut keys,
+                &mut seen,
+            );
             if let Some(key) = split_key(&paragraph.spans, Role::Base) {
                 self.tree_splits.insert(key, (self.vertical, runs));
             }

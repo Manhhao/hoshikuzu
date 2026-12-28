@@ -42,11 +42,22 @@ pub struct Line {
 }
 
 impl Line {
-    pub fn aligned_shift(&self, text: &Range<u32>) -> f32 {
-        self.aligned_shifts
+    fn subline(&self, text: &Range<u32>) -> Option<&(Range<u32>, f32)> {
+        self.composed
+            .as_ref()?
+            .sublines
             .iter()
             .find(|(range, _)| range.start <= text.start && text.end <= range.end)
-            .map_or(0.0, |entry| entry.1)
+    }
+
+    pub fn aligned_shift(&self, text: &Range<u32>) -> f32 {
+        let shift = self.subline(text).map_or(0.0, |entry| entry.1);
+        shift
+            + self
+                .aligned_shifts
+                .iter()
+                .find(|(range, _)| range.start <= text.start && text.end <= range.end)
+                .map_or(0.0, |entry| entry.1)
     }
 }
 
@@ -2069,18 +2080,15 @@ impl LayoutPass<'_> {
                 justifies: expands_line(block.text_align, settings.expand_lines),
                 justifies_last: block.text_align_last == AlignLast::Justify,
             };
-            let items = std::mem::take(&mut self.jlreq.items);
-            let composer = jlreq::ParagraphComposer::with_scratch(
+            let composed = jlreq::compose(
                 paragraph,
-                &items,
+                source,
                 &options,
+                length,
+                indent,
+                vertical,
                 &mut self.jlreq,
             );
-            let mut composed = composer.compose_with(length, indent, &mut self.jlreq);
-
-            composer.audit(&mut composed);
-            composer.return_scratch(&mut self.jlreq);
-            self.jlreq.items = items;
             lines.extend(
                 composed
                     .into_iter()

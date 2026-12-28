@@ -63,7 +63,7 @@ keywords!(WritingMode { "horizontal-tb" => HorizontalTb, "vertical-rl" => Vertic
 keywords!(TextOrientation { "mixed" => Mixed, "upright" => Upright, "sideways" => Sideways });
 keywords!(RubyPosition { "over" => Over, "under" => Under, "alternate" => Alternate, "inter-character" => InterCharacter });
 keywords!(ListStylePosition { "outside" => Outside, "inside" => Inside });
-keywords!(TextCombineUpright { "none" => None, "all" => All });
+keywords!(TextCombineUpright { "none" => None, "all" => All, "lines" => Lines });
 keywords!(ContainerType { "normal" => Normal, "size" => Size, "inline-size" => InlineSize });
 keywords!(EmphasisShape { "dot" => Dot, "circle" => Circle, "double-circle" => DoubleCircle, "triangle" => Triangle, "sesame" => Sesame });
 keywords!(TextDecorationStyle { "solid" => Solid, "double" => Double, "dotted" => Dotted, "dashed" => Dashed, "wavy" => Wavy });

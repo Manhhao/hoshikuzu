@@ -1,3 +1,5 @@
+pub(crate) mod warichu;
+
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -37,6 +39,8 @@ pub const JUKUGO_RUBY: u8 = 23;
 pub const GROUPED_NUMERAL: u8 = 24;
 pub const WESTERN_SPACE: u8 = 26;
 pub const WESTERN: u8 = 27;
+pub const WARICHU_OPEN: u8 = 28;
+pub const WARICHU_CLOSE: u8 = 29;
 pub const TATE_CHU_YOKO: u8 = 30;
 
 // B.2
@@ -365,6 +369,7 @@ pub struct ComposedLine {
     pub pens: Vec<f32>,
     pub advances: Vec<f32>,
     pub shifts: Vec<(Range<u32>, f32)>,
+    pub sublines: Box<[(Range<u32>, f32)]>,
     pub width: f32,
     pub length: f32,
     pub indent: f32,
@@ -1397,6 +1402,28 @@ type LineEnds = (
     Option<usize>,
 );
 
+pub(super) fn compose(
+    paragraph: &ShapedParagraph,
+    source: &Paragraph,
+    options: &Options,
+    length: f32,
+    indent: f32,
+    vertical: bool,
+    scratch: &mut Scratch,
+) -> Vec<ComposedLine> {
+    let mut items = std::mem::take(&mut scratch.items);
+    let notes = warichu::prepare(paragraph, source, &mut items, options, length, indent);
+    let composer = ParagraphComposer::with_scratch(paragraph, &items, options, scratch);
+    let mut lines = composer.compose_with(length, indent, scratch);
+    composer.audit(&mut lines);
+    composer.return_scratch(scratch);
+    scratch.items = items;
+    if !notes.is_empty() {
+        warichu::restore(paragraph, &mut lines, notes, vertical);
+    }
+    lines
+}
+
 pub struct ParagraphComposer<'a> {
     paragraph: &'a ShapedParagraph,
     items: &'a [Item],
@@ -2125,6 +2152,7 @@ impl<'a> ParagraphComposer<'a> {
             pens,
             advances,
             shifts,
+            sublines: Box::default(),
             width: pen + line_end - indent,
             length,
             indent,
