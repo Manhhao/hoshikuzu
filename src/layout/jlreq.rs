@@ -431,7 +431,8 @@ fn group_sizes(
         entry.0 += 1;
         let (over, under) = unit.reading_extent;
         let is_under = under > 0.0;
-        entry.1 &= !(is_under && over > 0.0) && previous != Some((group, !is_under));
+        let same_side = previous.is_none_or(|(last, side)| last != group || side == is_under);
+        entry.1 &= same_side && !(is_under && over > 0.0);
         previous = Some((group, is_under));
         entry.1 &= text[unit.text.start as usize..unit.text.end as usize]
             .chars()
@@ -1008,11 +1009,55 @@ fn place_ruby(
     let group = &items[complex];
     let grouped =
         options.jukugo == Jukugo::Group && group.iter().any(|item| item.readings.len() >= 3);
-    if group.len() == 1 || grouped {
-        place_group(&paragraph.parts, group, edges, allowance, options)
-    } else {
-        place_jukugo(&paragraph.parts, group, edges, allowance, options.mono_ruby)
+    if group.len() > 1 && !grouped {
+        return place_jukugo(&paragraph.parts, group, edges, allowance, options.mono_ruby);
     }
+    let mut placement = place_group(&paragraph.parts, group, edges, allowance, options);
+    if let [item] = group
+        && !paragraph.opposite_readings.is_empty()
+    {
+        place_opposite_reading(paragraph, item, options, &mut placement);
+    }
+    placement
+}
+
+// §3.3.4
+fn place_opposite_reading(
+    paragraph: &ShapedParagraph,
+    item: &Item,
+    options: &Options,
+    placement: &mut RubyPlacement,
+) {
+    let readings = &paragraph.opposite_readings;
+    let Ok(index) = readings.binary_search_by_key(&item.bases.start, |r| r.bases) else {
+        return;
+    };
+    let reading = &readings[index];
+    let other = Item {
+        readings: reading.parts.clone(),
+        annotation_size: reading.size,
+        has_western_reading: reading.western,
+        reading_length: reading.length,
+        ..item.clone()
+    };
+    let placed = &mut placement.items[0];
+    let space = placed.width - reading.length;
+    let (start, interval) = if space >= 0.0 {
+        reading_spacing(
+            std::slice::from_ref(&other),
+            item.bases.len(),
+            space,
+            options,
+        )
+    } else {
+        let before = (-space / 2.0)
+            .min(placement.overhang_before)
+            .max(-space - placement.overhang_after);
+        (-before, 0.0)
+    };
+    placed
+        .shifts
+        .extend(reading_shifts(&paragraph.parts, &other, start, interval));
 }
 
 fn overhang_allowances(

@@ -544,25 +544,33 @@ fn add_inline_box(
     };
 
     let &(last, end, advance) = pens.iter().rev().find(|(k, _, _)| inside(*k)).unwrap();
+    let style = &inline_box.style;
+    let unit = &paragraph.units[first];
+    let subline = line.subline(&unit.text);
+    let (start, end, size) = if subline.is_some() {
+        pens.iter().filter(|(k, _, _)| inside(*k)).fold(
+            (start, end + advance, unit.size),
+            |(a, b, size), &(k, pen, width)| {
+                (
+                    a.min(pen),
+                    b.max(pen + width),
+                    size.max(paragraph.units[k].size),
+                )
+            },
+        )
+    } else {
+        (start, end + advance, style.font_size)
+    };
     let (start, end) = (
         start + inline_box.relative_offset.0,
-        end + advance + inline_box.relative_offset.0,
+        end + inline_box.relative_offset.0,
     );
-
-    let style = &inline_box.style;
     let (inline_start, inline_end, block_start, block_end) = if line.vertical {
         (0, 2, 1, 3)
     } else {
         (3, 1, 0, 2)
     };
     let edge = |side: usize| style.padding[side].resolve(0.0) + style.border(side);
-    let unit = &paragraph.units[first];
-    let subline = line.subline(&unit.text);
-    let size = if subline.is_some() {
-        unit.size
-    } else {
-        style.font_size
-    };
     let half = size / 2.0;
     let (low, high) = if line.vertical {
         (-half - edge(block_end), half + edge(block_start))
@@ -691,6 +699,9 @@ pub fn apply_furigana(
                 glyph.role != Role::Ruby || find_hidden(glyph.text.start).is_none()
             });
 
+            let vertical = |bar: &RectItem| {
+                bar.height > bar.width || bar.height == bar.width && vertical_writing
+            };
             let mut bars: Vec<(usize, RectItem)> = Vec::new();
             for (text, rect) in &list.reading_bars {
                 let Some(&(_, ruby_group)) = find_hidden(text.start) else {
@@ -699,7 +710,8 @@ pub fn apply_furigana(
 
                 match bars.iter_mut().find(|(bar_group, bar)| {
                     *bar_group == ruby_group
-                        && if vertical_writing {
+                        && vertical(bar) == vertical(rect)
+                        && if vertical(rect) {
                             bar.x == rect.x
                         } else {
                             bar.y == rect.y

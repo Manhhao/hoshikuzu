@@ -239,6 +239,7 @@ pub struct ShapedParagraph {
     pub glyphs: Vec<Glyph>,
     pub parts: Vec<Range<u32>>,
     pub rubies: Vec<ShapedRuby>,
+    pub(crate) opposite_readings: Vec<jlreq_ruby::OppositeReading>,
     pub reading_units: Vec<(Range<u32>, u32, f32)>,
     pub reading_atoms: Vec<(u32, u32, u32)>,
     pub input: Input,

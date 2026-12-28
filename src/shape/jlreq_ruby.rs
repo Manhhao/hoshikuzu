@@ -4,12 +4,21 @@ use super::{
 use crate::tree::Paragraph;
 use std::ops::Range;
 
+pub(crate) struct OppositeReading {
+    pub bases: u32,
+    pub parts: Range<u32>,
+    pub length: f32,
+    pub size: f32,
+    pub western: bool,
+}
+
 #[derive(Default)]
 struct Reading {
     shaped: ShapedParagraph,
     length: f32,
     size: f32,
     offset: f32,
+    western: bool,
 }
 
 impl Reading {
@@ -24,6 +33,11 @@ impl Reading {
             .iter()
             .map(|part| part.size)
             .fold(0.0, f32::max);
+        self.western = ruby.reading.iter().all(|span| {
+            tree.readings[span.text.start as usize..span.text.end as usize]
+                .chars()
+                .all(is_western)
+        });
         let face = reading.units.first().map_or(unit.face, |part| part.face);
         let bottom = shaper.fonts.faces[unit.face as usize].ideographic_bottom;
         let reading_bottom = shaper.fonts.faces[face as usize].ideographic_bottom;
@@ -35,13 +49,9 @@ impl Reading {
         };
     }
 
-    fn push(
-        &self,
-        paragraph: &mut ShapedParagraph,
-        text: &Range<u32>,
-        mut pen: f32,
-        separate: bool,
-    ) {
+    fn push(&self, paragraph: &mut ShapedParagraph, text: &Range<u32>) -> Range<u32> {
+        let first = paragraph.parts.len() as u32;
+        let mut pen = 0.0;
         for part in &self.shaped.units {
             let start = paragraph.glyphs.len() as u32;
             for glyph in &self.shaped.glyphs[part.glyphs.start as usize..part.glyphs.end as usize] {
@@ -52,11 +62,10 @@ impl Reading {
                     ..glyph.clone()
                 });
             }
-            if separate {
-                paragraph.parts.push(start..paragraph.glyphs.len() as u32);
-            }
+            paragraph.parts.push(start..paragraph.glyphs.len() as u32);
             pen += part.advance;
         }
+        first..paragraph.parts.len() as u32
     }
 }
 
@@ -102,44 +111,44 @@ impl Shaper {
                         }
                 });
                 let reading_glyphs = paragraph.glyphs.len() as u32;
-                let (length, size) = if let Some(other) = opposite {
+                let mut primary = &first;
+                let mut other_size = 0.0;
+                if let Some(other) = opposite {
                     second.shape(self, tree, other, &unit, !under);
-                    let length = first.length.max(second.length);
-                    first.push(paragraph, &unit.text, (length - first.length) / 2.0, false);
-                    second.push(paragraph, &unit.text, (length - second.length) / 2.0, false);
-                    paragraph
-                        .parts
-                        .push(reading_glyphs..paragraph.glyphs.len() as u32);
-                    (length, first.size.max(second.size))
-                } else {
-                    first.push(paragraph, &unit.text, 0.0, true);
-                    (first.length, first.size)
-                };
-
-                let western = |text: &str, range: &Range<u32>| {
-                    text[range.start as usize..range.end as usize]
-                        .chars()
-                        .all(is_western)
-                };
+                    other_size = second.size;
+                    let secondary = if second.length > first.length {
+                        primary = &second;
+                        &first
+                    } else {
+                        &second
+                    };
+                    let parts = secondary.push(paragraph, &unit.text);
+                    paragraph.opposite_readings.push(OppositeReading {
+                        bases: bases.start,
+                        parts,
+                        length: secondary.length,
+                        size: secondary.size,
+                        western: secondary.western,
+                    });
+                }
+                let readings = primary.push(paragraph, &unit.text);
                 paragraph.rubies.push(ShapedRuby {
                     unit: paragraph.units.len() as u32,
                     group: ruby.group,
-                    reading_length: length,
-                    bases: bases.clone(),
-                    readings: bases.end..paragraph.parts.len() as u32,
-                    has_western_base: western(&tree.text, &unit.text),
-                    has_western_reading: ruby
-                        .reading
-                        .iter()
-                        .all(|span| western(&tree.readings, &span.text)),
+                    reading_length: primary.length,
+                    bases,
+                    readings,
+                    has_western_base: tree.text[unit.text.start as usize..unit.text.end as usize]
+                        .chars()
+                        .all(is_western),
+                    has_western_reading: primary.western,
                 });
                 unit.annotation_glyphs = reading_glyphs..paragraph.glyphs.len() as u32;
-                unit.annotation_size = size;
-                let other = if opposite.is_some() { second.size } else { 0.0 };
+                unit.annotation_size = primary.size;
                 unit.reading_extent = if under {
-                    (other, first.size)
+                    (other_size, first.size)
                 } else {
-                    (first.size, other)
+                    (first.size, other_size)
                 };
                 unit.parent_end = ruby.parent_end;
                 unit.stretch = super::Stretch::Other;
