@@ -459,6 +459,8 @@ impl Settings {
         if self.composer == Composer::Clreq {
             css += ":where(html) { text-emphasis-position: under right; }\n";
             css += ":where(h1, h2, h3, h4, h5, h6) { break-inside: avoid; break-after: avoid; }\n";
+        } else if self.composer == Composer::Klreq {
+            css += ":where(sup, sub) { font-size: 65%; }\n";
         }
         css += "body { box-sizing: border-box !important; ";
         if !self.justify_text && self.composer == Composer::WebKit {
