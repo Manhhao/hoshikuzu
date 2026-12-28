@@ -74,7 +74,6 @@ pub struct Piece {
     pub end: f32,
     pub starts_page: bool,
     pub keeps_with_next: bool,
-    keep_lines: bool,
     pub is_blank: bool,
     pub overflow: f32,
     pub room: f32,
@@ -403,6 +402,7 @@ struct FormattingContext {
     boxes: Vec<PlacedBox>,
     unplaced: Vec<usize>,
     pieces: Vec<Piece>,
+    line_keeps: Vec<usize>,
     cursor: f32,
     positive_margin: f32,
     negative_margin: f32,
@@ -421,6 +421,7 @@ impl FormattingContext {
             boxes: Vec::new(),
             unplaced: Vec::new(),
             pieces: Vec::new(),
+            line_keeps: Vec::new(),
             cursor: 0.0,
             positive_margin: 0.0,
             negative_margin: 0.0,
@@ -492,7 +493,6 @@ impl FormattingContext {
             end,
             starts_page,
             keeps_with_next: false,
-            keep_lines: false,
             is_blank: false,
             overflow: 0.0,
             room: 0.0,
@@ -561,14 +561,19 @@ impl FormattingContext {
         }
         let is_blank = self.pieces[first..].iter().all(|piece| piece.is_blank);
         self.pieces.truncate(first);
+        self.line_keeps
+            .truncate(self.line_keeps.partition_point(|&k| k < first));
 
         let overflow = (piece.overflow - (piece.start - start)).max(0.0);
         self.pieces.push(Piece {
             start,
             end: self.cursor,
             starts_page: piece.starts_page,
-            keeps_with_next: last.keeps_with_next,
-            keep_lines: last.keep_lines,
+            keeps_with_next: if self.pitch.is_some() {
+                piece.keeps_with_next
+            } else {
+                last.keeps_with_next
+            },
             is_blank,
             overflow,
             room: last.room + self.cursor - last.end,
@@ -2007,11 +2012,14 @@ impl LayoutPass<'_> {
             context.place_marker(area.inline_start, baseline);
             context.push_piece(context.cursor, context.cursor + over + under);
 
+            if self.shaper.composition.is_some()
+                && n + 1 < line_count
+                && (n + 1 < block.orphans || line_count - n - 1 < block.widows)
+            {
+                context.line_keeps.push(context.pieces.len() - 1);
+            }
             let piece = context.pieces.last_mut().unwrap();
             piece.is_blank = is_blank;
-            if self.shaper.composition.is_some() && n + 1 < line_count {
-                piece.keep_lines = n + 1 < block.orphans || line_count - n - 1 < block.widows;
-            }
             (piece.overflow, piece.room) = (overflow, piece.end - atoms_end);
             context.inline_end = context.inline_end.max(extent);
             context.cursor += over + under;
@@ -3064,7 +3072,7 @@ fn lay_out_area(
         0.0
     };
     if engine.shaper.composition.is_some() && !settings.continuous_mode {
-        composition::keep_lines(&mut pieces, fill);
+        composition::keep_lines(&mut pieces, &context.line_keeps, fill);
     }
     let mut pages = paginate(
         &pieces,

@@ -53,15 +53,24 @@ impl Mode {
     }
 }
 
-pub(super) fn keep_lines(pieces: &mut [Piece], height: f32) {
+pub(super) fn keep_lines(pieces: &mut [Piece], mut lines: &[usize], height: f32) {
     if let Some(last) = pieces.last_mut() {
         last.keeps_with_next = false;
     }
-    for group in pieces.split_inclusive_mut(|p| !p.keeps_with_next && !p.keep_lines) {
-        if group.last().unwrap().end - group[0].start <= height + EPS {
-            for piece in group {
-                piece.keeps_with_next |= piece.keep_lines;
+    let mut start = 0;
+    let mut count = 0;
+    for i in 0..pieces.len() {
+        if lines.get(count) == Some(&i) {
+            count += 1;
+        } else if !pieces[i].keeps_with_next {
+            if pieces[i].end - pieces[start].start <= height + EPS {
+                for &index in &lines[..count] {
+                    pieces[index].keeps_with_next = true;
+                }
             }
+            lines = &lines[count..];
+            count = 0;
+            start = i + 1;
         }
     }
 }

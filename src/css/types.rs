@@ -74,11 +74,11 @@ keywords!(Repeat { "repeat" => Repeat, "no-repeat" => NoRepeat, "space" => Space
 
 impl BreakAfter {
     pub fn avoids(self) -> bool {
-        matches!(self, Self::Avoid | Self::AvoidPage | Self::AvoidColumn)
+        matches!(self, Self::Avoid | Self::AvoidPage)
     }
 
     pub fn forces(self) -> bool {
-        self != Self::Auto && !self.avoids()
+        !matches!(self, Self::Auto | Self::AvoidColumn) && !self.avoids()
     }
 }
 
