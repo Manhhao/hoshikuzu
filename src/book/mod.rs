@@ -631,7 +631,7 @@ impl Book {
             style.unwrap_or_else(|| hidden.clone())
         };
         let mut metrics = |style: &Style| {
-            let stack = fonts.stack_id_arc(&style.family, style.weight);
+            let stack = fonts.stack_for(style);
             layout::metrics(&fonts.faces[fonts.primary_face(stack) as usize], style)
         };
         let mut builder = tree::TreeBuilder::new(

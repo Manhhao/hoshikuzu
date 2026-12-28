@@ -613,7 +613,8 @@ impl<'a> BoxTree<'a> {
         };
         let family = crate::style::family_names(&families);
         let weight = computed.font.font_weight.round() as u16;
-        let stack = self.shaper.fonts.stack_id_arc(&family, weight);
+        let italic = computed.font.font_style != crate::css::types::FontStyle::Normal;
+        let stack = self.shaper.fonts.stack_id_arc(&family, weight, italic);
 
         self.shaper.fonts.faces[self.shaper.fonts.primary_face(stack) as usize]
             .ascent_px(computed.font.font_size)

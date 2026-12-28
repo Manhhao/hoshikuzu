@@ -1282,7 +1282,7 @@ impl LayoutPass<'_> {
 
     fn marker(&mut self, style: &Style) -> (f32, f32, [u8; 4], Shape) {
         let fonts = &mut self.shaper.fonts;
-        let stack = fonts.stack_id_arc(&style.family, style.weight);
+        let stack = fonts.stack_for(style);
         let face = &fonts.faces[fonts.primary_face(stack) as usize];
         let shape = match style.marker {
             Marker::Disc => Shape::Disc,
@@ -1444,7 +1444,7 @@ impl LayoutPass<'_> {
     }
 
     fn grid(&mut self, area: Area, style: &Style) -> (f32, f32, f32, f32) {
-        let stack = self.shaper.fonts.stack_id_arc(&style.family, style.weight);
+        let stack = self.shaper.fonts.stack_for(style);
         let em = style.font_size
             * self
                 .shaper
@@ -1822,7 +1822,7 @@ impl LayoutPass<'_> {
             .collect();
         let paragraph = self.shape_paragraph(vertical, index, source, block, &atoms);
         let units = &paragraph.units;
-        let stack = self.shaper.fonts.stack_id_arc(&block.family, block.weight);
+        let stack = self.shaper.fonts.stack_for(block);
         let settings = self.settings;
         let indent = block.text_indent.resolve(area.inline_size);
         let first_line = context.flow.lines.len().min(self.host.line_insets.len());
@@ -2159,14 +2159,14 @@ impl<'a> LineMetrics<'a> {
                 .spans
                 .iter()
                 .map(|span| {
-                    let stack = fonts.stack_id_arc(&span.style.family, span.style.weight);
+                    let stack = fonts.stack_for(&span.style);
                     fonts.primary_face(stack)
                 })
                 .collect()
         };
         let contains_glyphs = is_jlreq || block.contains_glyphs;
         let mut metrics = |style: &Style| {
-            let stack = fonts.stack_id_arc(&style.family, style.weight);
+            let stack = fonts.stack_for(style);
             metrics(&fonts.faces[fonts.primary_face(stack) as usize], style)
         };
         let edge_aligned: Vec<_> = paragraph
@@ -3051,7 +3051,7 @@ fn root_metrics(tree: &Tree, shaper: &mut Shaper, settings: &Settings) -> (f32, 
 
     match &body {
         Some(style) => {
-            let stack = shaper.fonts.stack_id_arc(&style.family, style.weight);
+            let stack = shaper.fonts.stack_for(style);
             let primary = shaper.fonts.primary_face(stack);
             let pitch = style.line_height_px(
                 shaper.fonts.faces[primary as usize].normal_line_height(style.font_size),
