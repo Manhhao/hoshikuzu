@@ -874,5 +874,5 @@ fn keeps_first_face(ch: char) -> bool {
             | '\u{E000}'..='\u{F8FE}' | '\u{F0000}'..='\u{10FFFF}'
     );
 
-    ch.is_control() || ch.is_whitespace() || format_or_private_use
+    ch.is_control() || (ch.is_whitespace() && ch != ' ') || format_or_private_use
 }
