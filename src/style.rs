@@ -144,6 +144,8 @@ pub struct Style {
     pub text_align_last: AlignLast,
     pub vertical_align: VerticalAlign,
     pub avoid_break_inside: bool,
+    pub avoid_break_before: bool,
+    pub avoid_break_after: bool,
     pub break_before: bool,
     pub break_after: bool,
     pub is_border_box: bool,
@@ -201,6 +203,8 @@ impl Style {
             text_align_last: AlignLast::Auto,
             vertical_align: VerticalAlign::Baseline,
             avoid_break_inside: false,
+            avoid_break_before: false,
+            avoid_break_after: false,
             break_before: false,
             break_after: false,
             is_border_box: false,
@@ -429,14 +433,10 @@ impl Style {
                 vertical_align => vertical_align,
             },
             avoid_break_inside: computed.layout.break_inside != computed::BreakInside::Auto,
-            break_before: !matches!(
-                computed.layout.break_before,
-                computed::BreakAfter::Auto | computed::BreakAfter::Avoid
-            ),
-            break_after: !matches!(
-                computed.layout.break_after,
-                computed::BreakAfter::Auto | computed::BreakAfter::Avoid
-            ),
+            avoid_break_before: computed.layout.break_before.avoids(),
+            avoid_break_after: computed.layout.break_after.avoids(),
+            break_before: computed.layout.break_before.forces(),
+            break_after: computed.layout.break_after.forces(),
             is_border_box: computed.geometry.box_sizing == computed::BoxSizing::BorderBox,
             contains_glyphs: computed.font.line_box_contain_glyphs,
             locale: computed.font.locale.clone(),

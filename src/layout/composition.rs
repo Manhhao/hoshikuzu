@@ -4,7 +4,7 @@ mod english;
 mod klreq;
 mod shaping;
 
-use super::{ComposedLine, LineInset, expands_line};
+use super::{ComposedLine, LineInset, Piece, expands_line};
 use crate::css::types::{Hyphens, LineBreak, VerticalAlign, WordBreak};
 use crate::settings::{ChinesePunctuation, Composer, Settings, ZhuyinPosition};
 use crate::shape::Unit;
@@ -49,6 +49,16 @@ impl Mode {
         match self {
             Self::Chinese(punctuation, _) => Some(punctuation),
             Self::Korean | Self::English => None,
+        }
+    }
+}
+
+pub(super) fn keep_lines(pieces: &mut [Piece], height: f32) {
+    for group in pieces.split_inclusive_mut(|p| !p.keeps_with_next && !p.keep_lines) {
+        if group.last().unwrap().end - group[0].start <= height + EPS {
+            for piece in group {
+                piece.keeps_with_next |= piece.keep_lines;
+            }
         }
     }
 }

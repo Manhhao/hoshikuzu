@@ -74,6 +74,7 @@ pub struct Piece {
     pub end: f32,
     pub starts_page: bool,
     pub keeps_with_next: bool,
+    keep_lines: bool,
     pub is_blank: bool,
     pub overflow: f32,
     pub room: f32,
@@ -491,6 +492,7 @@ impl FormattingContext {
             end,
             starts_page,
             keeps_with_next: false,
+            keep_lines: false,
             is_blank: false,
             overflow: 0.0,
             room: 0.0,
@@ -566,6 +568,7 @@ impl FormattingContext {
             end: self.cursor,
             starts_page: piece.starts_page,
             keeps_with_next: last.keeps_with_next,
+            keep_lines: last.keep_lines,
             is_blank,
             overflow,
             room: last.room + self.cursor - last.end,
@@ -1016,6 +1019,15 @@ fn find_image(node: &BlockBox, tree: &Tree) -> Option<(Arc<Style>, u32, u32)> {
 }
 
 impl LayoutPass<'_> {
+    fn block_break(&self, context: &mut FormattingContext, forced: bool, avoid: bool) {
+        context.starts_page |= forced;
+        if self.shaper.composition.is_some()
+            && let Some(previous) = context.pieces.last_mut()
+        {
+            previous.keeps_with_next = !context.starts_page && (previous.keeps_with_next || avoid);
+        }
+    }
+
     fn lay_out_block(
         &mut self,
         context: &mut FormattingContext,
@@ -1026,7 +1038,7 @@ impl LayoutPass<'_> {
     ) {
         let style = &*node.style;
         let axes = axes(context.vertical);
-        context.starts_page |= style.break_before;
+        self.block_break(context, style.break_before, style.avoid_break_before);
 
         if let BoxKind::Image(index) = node.kind {
             return self.lay_out_image(context, node, index, area);
@@ -1147,7 +1159,7 @@ impl LayoutPass<'_> {
             context.extend_pieces(open_block.pieces, block_start, shift);
         }
 
-        context.starts_page |= style.break_after;
+        self.block_break(context, style.break_after, style.avoid_break_after);
         context.collapse_margin(margin[axes.block_end].unwrap_or(0.0));
     }
 
@@ -1575,7 +1587,7 @@ impl LayoutPass<'_> {
                 + margin(axes.inline_end).unwrap_or(0.0),
         );
         context.cursor += extent;
-        context.starts_page |= style.break_after;
+        self.block_break(context, style.break_after, style.avoid_break_after);
         context.collapse_margin(margin(axes.block_end).unwrap_or(0.0));
     }
 
@@ -1636,7 +1648,7 @@ impl LayoutPass<'_> {
                 + margin(axes.inline_end).unwrap_or(0.0),
         );
         context.cursor += laid_box.inline_size;
-        context.starts_page |= style.break_after;
+        self.block_break(context, style.break_after, style.avoid_break_after);
         context.collapse_margin(margin(axes.block_end).unwrap_or(0.0));
     }
 
@@ -1998,7 +2010,7 @@ impl LayoutPass<'_> {
             let piece = context.pieces.last_mut().unwrap();
             piece.is_blank = is_blank;
             if self.shaper.composition.is_some() && n + 1 < line_count {
-                piece.keeps_with_next = n + 1 < block.orphans || line_count - n - 1 < block.widows;
+                piece.keep_lines = n + 1 < block.orphans || line_count - n - 1 < block.widows;
             }
             (piece.overflow, piece.room) = (overflow, piece.end - atoms_end);
             context.inline_end = context.inline_end.max(extent);
@@ -3051,6 +3063,9 @@ fn lay_out_area(
     } else {
         0.0
     };
+    if engine.shaper.composition.is_some() && !settings.continuous_mode {
+        composition::keep_lines(&mut pieces, fill);
+    }
     let mut pages = paginate(
         &pieces,
         settings,
