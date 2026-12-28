@@ -1,20 +1,21 @@
 use super::{Gap, Item, Mode, han, neighbors};
 use crate::css::types::RubyPosition;
 use crate::font::Fonts;
+use crate::geom::Rect;
 use crate::settings::ZhuyinPosition;
 use crate::shape::{Glyph, ShapedParagraph, Unit};
-use crate::style::Length;
 use crate::tree::{Ruby, Tree};
 use std::ops::Range;
 use unicode_script::{Script, UnicodeScript};
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Default)]
 pub(crate) struct Annotations {
     inter_character: bool,
-    positions: Vec<u32>,
+    bars: Vec<(u32, Rect)>,
     right: f32,
     left: f32,
-    romanization: Vec<(usize, f32)>,
+    romanization: Vec<(usize, f32, bool)>,
 }
 
 pub(crate) struct Zhuyin {
@@ -38,19 +39,21 @@ impl Annotations {
         let Mode::Chinese(_, position) = mode else {
             return None;
         };
-        let mut base = tree.text[ruby.base.start as usize..ruby.base.end as usize].chars();
-        if !han(base.next()?) {
+        let base = &tree.text[ruby.base.start as usize..ruby.base.end as usize];
+        if !han(base.chars().next()?) || !reading.units.iter().any(|part| part.size > 0.0) {
             return None;
         }
         let start = ruby.reading.first()?.text.start as usize;
         let end = ruby.reading.last()?.text.end as usize;
         let text = &tree.readings[start..end];
+        let side = ruby.reading_style.ruby_position;
         if !vertical && text.chars().next()?.script() == Script::Latin {
             let length = reading.units.iter().map(|unit| unit.advance).sum();
-            self.romanization.push((index, length));
+            self.romanization
+                .push((index, length, side == RubyPosition::Under));
             return None;
         }
-        if base.next().is_some() {
+        if base.graphemes(true).nth(1).is_some() {
             return None;
         }
         let mut count = 0;
@@ -67,7 +70,6 @@ impl Annotations {
         if !(1..=3).contains(&count) || reading.units.len() != count + usize::from(tone.is_some()) {
             return None;
         }
-        let side = ruby.reading_style.ruby_position;
         let beside = !vertical
             && match side {
                 RubyPosition::Alternate => position == ZhuyinPosition::Right,
@@ -84,12 +86,20 @@ impl Annotations {
         })
     }
 
+    pub(crate) fn bar(&self, unit: &Unit) -> Option<Rect> {
+        let i = self
+            .bars
+            .binary_search_by_key(&unit.text.start, |(at, _)| *at)
+            .ok()?;
+        Some(self.bars[i].1)
+    }
+
     pub(crate) fn has_column(&self, unit: &Unit) -> bool {
-        self.positions.binary_search(&unit.text.start).is_ok()
+        (self.right > 0.0 || self.left > 0.0) && self.bar(unit).is_some()
     }
 
     pub(crate) fn line_extent(&self, over: f32, under: f32) -> (f32, f32) {
-        if self.positions.is_empty() {
+        if self.right == 0.0 && self.left == 0.0 {
             return (over, under);
         }
         let half = self.right.max(self.left);
@@ -98,25 +108,17 @@ impl Annotations {
         (over + self.right - used, under + self.left - used)
     }
 
-    pub(super) fn indent(&self, indent: Length, available: f32) -> f32 {
-        match indent {
-            Length::Px(value) if self.inter_character => value * 1.5,
-            _ => indent.resolve(available),
-        }
-    }
-
     pub(super) fn adjust(&self, items: &mut [Item]) {
         if self.inter_character {
             let mut word = false;
             for item in items.iter_mut().rev() {
+                if item.unit.is_soft_hyphen || item.unit.base_advance == 0.0 {
+                    continue;
+                }
                 let western = item.first.is_ascii_alphanumeric()
                     || item.first.script() == Script::Latin
                     || item.in_word;
-                if !(word && western
-                    || item.first.is_ascii_whitespace()
-                    || item.unit.is_soft_hyphen
-                    || item.unit.atom != 0)
-                {
+                if !(word && western || item.first.is_ascii_whitespace() || item.unit.atom != 0) {
                     let lane = item.em() / 2.0;
                     item.width += lane;
                     item.minimum += lane;
@@ -124,8 +126,8 @@ impl Annotations {
                 word = western;
             }
         }
-        for &[(i, a), (j, b)] in self.romanization.array_windows() {
-            if i + 1 != j {
+        for &[(i, a, under_a), (j, b, under_b)] in self.romanization.array_windows() {
+            if i + 1 != j || under_a != under_b {
                 continue;
             }
             let (left, right) = neighbors(items, j);
@@ -190,17 +192,49 @@ impl Zhuyin {
         }
     }
 
+    fn bar(&self, unit: &Unit, top: f32, along: f32, across: f32) -> Rect {
+        let thickness = unit.size * 0.3 * 0.14;
+        if self.vertical {
+            let edge = if self.under {
+                -unit.size / 2.0
+            } else {
+                unit.size / 2.0
+            };
+            Rect {
+                x: across + edge - thickness / 2.0,
+                y: along,
+                width: thickness,
+                height: unit.advance,
+            }
+        } else if self.beside {
+            Rect {
+                x: along + unit.advance,
+                y: -across - top,
+                width: thickness,
+                height: unit.size,
+            }
+        } else {
+            let edge = if self.under { unit.size } else { 0.0 };
+            Rect {
+                x: along,
+                y: edge - across - top - thickness / 2.0,
+                width: unit.advance,
+                height: thickness,
+            }
+        }
+    }
+
     pub(crate) fn place(
         &self,
         fonts: &mut Fonts,
         paragraph: &mut ShapedParagraph,
         reading: &ShapedParagraph,
         text: &str,
+        ruby: &Ruby,
         unit: &Unit,
     ) -> (Range<u32>, (f32, f32)) {
         if self.vertical {
             let annotations = &mut paragraph.annotations;
-            annotations.positions.push(unit.text.start);
             let lane = if self.under {
                 &mut annotations.left
             } else {
@@ -211,8 +245,12 @@ impl Zhuyin {
         let first = paragraph.glyphs.len() as u32;
         let scale = unit.size / 30.0;
         let top = (1.0 + fonts.faces[unit.face as usize].ideographic_bottom) * unit.size;
+        let (along, across) = ruby.reading[0].relative_offset;
+        let bar = self.bar(unit, top, along, across);
+        paragraph.annotations.bars.push((unit.text.start, bar));
         let mut index = 0;
         for part in &reading.units {
+            let span = &ruby.reading[part.span as usize];
             let ch = text[part.text.start as usize..].chars().next().unwrap();
             let (across, along, cell) = self.center(ch, &mut index);
             let (x, y) = if self.vertical {
@@ -235,14 +273,17 @@ impl Zhuyin {
                 let [left, low, right, high] = fonts
                     .glyph_bounds_em(glyph.face, glyph.id)
                     .unwrap_or([0.0, 0.0, 1.0, 1.0]);
-                let size = (9.0 * scale).min(cell * scale / (right - left).max(high - low));
+                let size = glyph
+                    .size
+                    .min(9.0 * scale)
+                    .min(cell * scale / (right - left).max(high - low));
                 let x = x - size * (left + right) / 2.0;
                 let y = y + size * (low + high) / 2.0;
                 let (inline_offset, block_offset) =
                     if self.vertical { (y, x) } else { (x, top - y) };
                 paragraph.glyphs.push(Glyph {
-                    inline_offset,
-                    block_offset,
+                    inline_offset: inline_offset + span.relative_offset.0,
+                    block_offset: block_offset + span.relative_offset.1 + span.shift,
                     shaped_offset: inline_offset,
                     text: unit.text.clone(),
                     size,

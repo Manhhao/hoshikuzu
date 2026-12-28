@@ -447,6 +447,18 @@ fn add_unit_glyphs(
     }
 
     let (start, end, edge, size) = reading?;
+    if let Some(bar) = paragraph.annotations.bar(unit) {
+        let along = pen + unit.outer_edges.0;
+        let across = line.aligned_shift(&unit.text);
+        return Some(RectItem {
+            x: x + bar.x + if line.vertical { across } else { along },
+            y: y + bar.y + if line.vertical { along } else { -across },
+            width: bar.width,
+            height: bar.height,
+            color: BAR_COLOR,
+            shape: Shape::Rect,
+        });
+    }
     let (center, width) = ((base_edge + edge) / 2.0, size * 0.14);
 
     Some(if line.vertical {
@@ -682,7 +694,7 @@ pub fn apply_furigana(
                         && if vertical_writing {
                             bar.x == rect.x
                         } else {
-                            bar.y == rect.y
+                            bar.y == rect.y && bar.width >= bar.height && rect.width >= rect.height
                         }
                 }) {
                     Some((_, bar)) => {

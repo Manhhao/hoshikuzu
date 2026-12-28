@@ -1424,7 +1424,14 @@ impl Shaper {
 
                 let (reading_glyphs, reading_extent) = if let Some(zhuyin) = zhuyin {
                     unit.annotation_size = zhuyin.height(unit.size);
-                    zhuyin.place(&mut self.fonts, paragraph, &reading, &tree.readings, &unit)
+                    zhuyin.place(
+                        &mut self.fonts,
+                        paragraph,
+                        &reading,
+                        &tree.readings,
+                        ruby,
+                        &unit,
+                    )
                 } else {
                     unit.annotation_size = reading_size;
                     self.place_reading(

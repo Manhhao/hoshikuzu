@@ -527,7 +527,7 @@ impl ParagraphComposer<'_> {
                 let inset = insets.get(lines.len()).copied().unwrap_or_default();
                 let available = length - inset.start - inset.end;
                 let indent = if lines.is_empty() {
-                    self.annotations.indent(self.block.text_indent, available)
+                    self.block.text_indent.resolve(available)
                 } else {
                     0.0
                 };
