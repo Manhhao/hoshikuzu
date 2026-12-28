@@ -58,6 +58,7 @@ keywords!(WhiteSpaceCollapse { "collapse" => Collapse, "preserve" => Preserve, "
 keywords!(TextWrapMode { "wrap" => Wrap, "nowrap" => NoWrap });
 keywords!(WordBreak { "normal" => Normal, "break-all" => BreakAll, "keep-all" => KeepAll, "break-word" => BreakWord });
 keywords!(OverflowWrap { "normal" => Normal, "break-word" => BreakWord, "anywhere" => Anywhere });
+keywords!(Hyphens { "none" => None, "manual" => Manual, "auto" => Auto });
 keywords!(LineBreak { "auto" => Auto, "loose" => Loose, "normal" => Normal, "strict" => Strict, "anywhere" => Anywhere });
 keywords!(WritingMode { "horizontal-tb" => HorizontalTb, "vertical-rl" => VerticalRl, "vertical-lr" => VerticalLr, "sideways-rl" => SidewaysRl, "sideways-lr" => SidewaysLr });
 keywords!(TextOrientation { "mixed" => Mixed, "upright" => Upright, "sideways" => Sideways });
@@ -1360,6 +1361,40 @@ pub fn parse_counters<'i>(
         return Err(invalid());
     }
     Ok(counters.into())
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct TextEmphasisPosition {
+    pub under: bool,
+    pub left: bool,
+}
+
+impl TextEmphasisPosition {
+    pub fn parse<'i>(input: &mut Parser<'i>, _: &Context) -> Result<Self, Error> {
+        let side = |input: &mut Parser<'i>| {
+            if is_ident(input, "left") {
+                Some(true)
+            } else if is_ident(input, "right") {
+                Some(false)
+            } else {
+                None
+            }
+        };
+        let first = side(input);
+        let under = if is_ident(input, "under") {
+            true
+        } else if is_ident(input, "over") {
+            false
+        } else {
+            return Err(invalid());
+        };
+        let left = first.or_else(|| side(input)).unwrap_or_default();
+        Ok(Self { under, left })
+    }
+
+    pub fn after(self, vertical: bool) -> bool {
+        if vertical { self.left } else { self.under }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]

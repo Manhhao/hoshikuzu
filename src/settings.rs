@@ -48,6 +48,58 @@ pub struct Limits {
 pub enum Composer {
     Jlreq,
     WebKit,
+    Clreq,
+    Klreq,
+    English,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KoreanWrapping {
+    Auto,
+    Character,
+    Word,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChinesePunctuation {
+    Auto,
+    Offset,
+    Centered,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChineseProhibition {
+    Auto,
+    None,
+    Basic,
+    Gb,
+    Strict,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MixedSpacing {
+    Flexible,
+    Fixed,
+    None,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ChineseSettings {
+    pub punctuation: ChinesePunctuation,
+    pub prohibition: ChineseProhibition,
+    pub mixed_spacing: MixedSpacing,
+    pub avoid_orphan: bool,
+}
+
+impl Default for ChineseSettings {
+    fn default() -> Self {
+        Self {
+            punctuation: ChinesePunctuation::Auto,
+            prohibition: ChineseProhibition::Auto,
+            mixed_spacing: MixedSpacing::Flexible,
+            avoid_orphan: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -119,6 +171,8 @@ pub struct Settings {
     pub text_color: [u8; 4],
     pub user_css: String,
     pub composer: Composer,
+    pub chinese: ChineseSettings,
+    pub korean_wrapping: KoreanWrapping,
     pub kinsoku: Kinsoku,
     pub reduction: Reduction,
     pub line_end: LineEnd,
@@ -162,6 +216,8 @@ impl Default for Settings {
             text_color: [0, 0, 0, 255],
             user_css: String::new(),
             composer: Composer::Jlreq,
+            chinese: ChineseSettings::default(),
+            korean_wrapping: KoreanWrapping::Auto,
             kinsoku: Kinsoku::Strict,
             reduction: Reduction::Jlreq,
             line_end: LineEnd::Standard,
@@ -373,8 +429,11 @@ impl Settings {
             },
         );
 
+        if self.composer == Composer::Clreq {
+            css += ":where(html) { text-emphasis-position: under right; }\n";
+        }
         css += "body { box-sizing: border-box !important; ";
-        if !self.justify_text && !self.is_jlreq() {
+        if !self.justify_text && self.composer == Composer::WebKit {
             css += "text-align: start !important; line-break: strict !important; ";
         }
         css += &format!("padding: {y}px {x}px !important; ");

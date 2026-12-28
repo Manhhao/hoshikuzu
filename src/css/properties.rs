@@ -168,11 +168,13 @@ properties! {
         "text-wrap-mode" TextWrapMode text_wrap_mode: TextWrapMode = TextWrapMode::parse, TextWrapMode::Wrap;
         "word-break" WordBreak word_break: WordBreak = WordBreak::parse, WordBreak::Normal;
         "overflow-wrap" OverflowWrap overflow_wrap: OverflowWrap = OverflowWrap::parse, OverflowWrap::Normal;
+        "hyphens" Hyphens hyphens: Hyphens = Hyphens::parse, Hyphens::Manual;
         "line-break" LineBreak line_break: LineBreak = LineBreak::parse, LineBreak::Auto;
         "text-shadow" TextShadow text_shadow: Arc<[Shadow]> = parse_text_shadow, Arc::new([]);
         "text-underline-offset" TextUnderlineOffset text_underline_offset: Option<LengthPercentage> = parse_text_underline_offset, None;
         "text-combine-upright" TextCombineUpright text_combine_upright: TextCombineUpright = parse_text_combine, TextCombineUpright::None;
         "text-emphasis-style" TextEmphasisStyle text_emphasis_style: TextEmphasisStyle = TextEmphasisStyle::parse, TextEmphasisStyle::None;
+        "text-emphasis-position" TextEmphasisPosition text_emphasis_position: TextEmphasisPosition = TextEmphasisPosition::parse, TextEmphasisPosition::default();
         "text-emphasis-color" TextEmphasisColor text_emphasis_color: Color = parse_color, Color::CurrentColor;
         "ruby-position" RubyPosition ruby_position: RubyPosition = RubyPosition::parse, RubyPosition::Over;
     }

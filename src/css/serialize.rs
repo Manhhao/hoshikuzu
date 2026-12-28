@@ -269,6 +269,7 @@ keyword_css!(
     TextWrapMode,
     WordBreak,
     OverflowWrap,
+    Hyphens,
     LineBreak,
     WritingMode,
     TextOrientation,
@@ -801,6 +802,13 @@ impl Css for ListStyleType {
     }
 }
 
+impl Css for TextEmphasisPosition {
+    fn write(&self, out: &mut String) {
+        out.push_str(if self.under { "under" } else { "over" });
+        out.push_str(if self.left { " left" } else { " right" });
+    }
+}
+
 impl Css for TextEmphasisStyle {
     fn write(&self, out: &mut String) {
         match self {
@@ -1087,6 +1095,7 @@ generic_write!(
     TextWrapMode,
     WordBreak,
     OverflowWrap,
+    Hyphens,
     LineBreak,
     WritingMode,
     TextOrientation,
@@ -1100,6 +1109,7 @@ generic_write!(
     TextDecorationThickness,
     TextCombineUpright,
     TextEmphasisStyle,
+    TextEmphasisPosition,
     ContainerType,
     TextAlignLast,
     BreakInside,

@@ -155,6 +155,9 @@ fn slice(
         let mut kerning = 0.0;
         for (n, &(k, pen, advance)) in pens.iter().enumerate() {
             let unit = &paragraph.units[k];
+            if unit.is_soft_hyphen && advance == 0.0 {
+                continue;
+            }
             if let Some(&(previous, _, _)) = n.checked_sub(1).and_then(|m| pens.get(m)) {
                 let before = &paragraph.units[previous];
                 kerning = match before.span == unit.span {

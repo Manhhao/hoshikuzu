@@ -1,3 +1,4 @@
+pub(crate) mod composition;
 #[cfg(feature = "tools")]
 pub mod jlreq;
 #[cfg(not(feature = "tools"))]
@@ -1868,7 +1869,6 @@ impl LayoutPass<'_> {
                 &paragraph,
                 &atoms,
                 line_units,
-                composed.is_some(),
                 n == 0 && inset.before == 0.0,
             );
             let align = line_align(block, is_last);
@@ -1887,7 +1887,22 @@ impl LayoutPass<'_> {
                     (inline_start, 0.0, inline_start + width)
                 }
                 (Some(composed), None) => {
-                    composed_start(composed, align, area, grid, settings.snap_line_length)
+                    let area = if settings.is_jlreq() {
+                        area
+                    } else {
+                        Area {
+                            inline_start: area.inline_start + inset.start,
+                            inline_size: composed.length,
+                            ..area
+                        }
+                    };
+                    composed_start(
+                        composed,
+                        align,
+                        area,
+                        grid,
+                        settings.is_jlreq() && settings.snap_line_length,
+                    )
                 }
                 (None, widest) => {
                     let area = Area {
@@ -1910,9 +1925,10 @@ impl LayoutPass<'_> {
                     )
                 }
             };
-            let overflow = match &composed {
-                Some(_) => ruby_overflow(&paragraph, faces, line_units, vertical, over),
-                None => 0.0,
+            let overflow = if settings.is_jlreq() {
+                ruby_overflow(&paragraph, faces, line_units, vertical, over)
+            } else {
+                0.0
             };
 
             context.commit_margin();
@@ -1930,12 +1946,13 @@ impl LayoutPass<'_> {
                 (inline_start, baseline)
             };
             let aligned_shifts = metrics.aligned_shifts(&inks, line_units, over, under);
-            let (rubies_after_ink, rubies_before_ink) = match &composed {
-                Some(_) => (Vec::new(), Vec::new()),
-                None => (
+            let (rubies_after_ink, rubies_before_ink) = if settings.is_jlreq() {
+                (Vec::new(), Vec::new())
+            } else {
+                (
                     metrics.rubies_after_ink(&paragraph, &atoms, range.clone(), over),
                     metrics.rubies_before_ink(&paragraph, &atoms, range.clone(), over),
-                ),
+                )
             };
             let units = range.start as u32..range.end as u32;
             let line = Line {
@@ -2086,6 +2103,22 @@ impl LayoutPass<'_> {
                     .into_iter()
                     .map(|line| (line.units.clone(), line.is_last, Some(line))),
             );
+        } else if let Some(mode) = self.shaper.composition {
+            let composer = composition::ParagraphComposer {
+                text: &self.tree.text,
+                source,
+                units: &paragraph.units,
+                block,
+                settings,
+                vertical,
+                hanging_room: self.hanging_room,
+            };
+            lines.extend(
+                composer
+                    .compose(mode, area.inline_size, insets)
+                    .into_iter()
+                    .map(|line| (line.units.clone(), line.is_last, Some(line))),
+            );
         } else {
             let mut plain = Vec::new();
             let break_word = block.break_word && block.word_break != WordBreak::BreakAll;
@@ -2133,6 +2166,7 @@ struct LineMetrics<'a> {
     paragraph: &'a Paragraph,
     vertical: bool,
     is_jlreq: bool,
+    honor_emphasis_position: bool,
     contains_glyphs: bool,
     primary_faces: Vec<FaceId>,
     edge_aligned: Vec<EdgeAligned>,
@@ -2227,6 +2261,7 @@ impl<'a> LineMetrics<'a> {
             paragraph,
             vertical,
             is_jlreq,
+            honor_emphasis_position: composition::Mode::for_settings(settings).is_some(),
             contains_glyphs,
             primary_faces,
             edge_aligned,
@@ -2290,7 +2325,6 @@ impl<'a> LineMetrics<'a> {
         paragraph: &ShapedParagraph,
         atoms: &[Option<LaidBox>],
         line: &[Unit],
-        is_composed: bool,
         is_first_line: bool,
     ) -> (f32, f32, Vec<(f32, f32)>) {
         let vertical = self.vertical;
@@ -2354,7 +2388,7 @@ impl<'a> LineMetrics<'a> {
                     inks[k].0.max(unit.ink.0 + span.shift),
                     inks[k].1.max(unit.ink.1 - span.shift),
                 );
-            } else if !is_composed
+            } else if !self.is_jlreq
                 && (self.contains_glyphs
                     || !matches!(
                         span.style.vertical_align,
@@ -2364,7 +2398,7 @@ impl<'a> LineMetrics<'a> {
                 (over, under) = self.glyph_extent(unit, face, over, under);
             }
 
-            if is_composed {
+            if self.is_jlreq {
                 continue;
             }
 
@@ -2541,13 +2575,16 @@ impl<'a> LineMetrics<'a> {
         } else {
             (ascent + half_leading, base - ascent + half_leading)
         };
-        let is_under = !vertical
-            && !self.is_jlreq
-            && is_ruby
-            && self.paragraph.rubies.iter().any(|ruby| {
-                ruby.base.start == unit.text.start
-                    && ruby.style.ruby_position == RubyPosition::Under
-            });
+        let is_under = if is_ruby {
+            !vertical
+                && !self.is_jlreq
+                && self.paragraph.rubies.iter().any(|ruby| {
+                    ruby.base.start == unit.text.start
+                        && ruby.style.ruby_position == RubyPosition::Under
+                })
+        } else {
+            self.honor_emphasis_position && style.emphasis_position.after(vertical)
+        };
         let (near, far) = if is_under {
             (base - ascent, base_below)
         } else {
@@ -2922,6 +2959,7 @@ fn lay_out_area(
     };
 
     shaper.is_jlreq = settings.is_jlreq();
+    shaper.composition = composition::Mode::for_settings(settings);
     shaper.split_pairs = match settings.kinsoku {
         jlreq::Kinsoku::Newspaper | jlreq::Kinsoku::Loose if shaper.is_jlreq => {
             Some(settings.kinsoku)
