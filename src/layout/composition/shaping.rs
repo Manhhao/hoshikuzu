@@ -73,6 +73,7 @@ impl Mode {
         let mut forms = FxHashMap::default();
         let mut opens = Vec::new();
         let mut last_local = None;
+        let mut local_run = false;
         let mut previous = None;
         let mut chars = text.char_indices().peekable();
         while let Some((i, ch)) = chars.next() {
@@ -80,7 +81,13 @@ impl Mode {
             let before = previous.replace(ch);
             if han(ch) || self == Self::Korean && klreq::hangul(ch) {
                 last_local = Some(at);
+                local_run = true;
                 continue;
+            }
+            if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}' | '“' | '‘')
+                || ch.is_ascii_alphabetic()
+            {
+                local_run = false;
             }
             match ch {
                 '\u{ad}' => {
@@ -124,7 +131,7 @@ impl Mode {
                             ch,
                             before,
                             chars.peek().map(|&(_, c)| c),
-                            last_local.is_some(),
+                            local_run,
                         )
                         && let Some(stop) = resolve(at, stop)
                     {

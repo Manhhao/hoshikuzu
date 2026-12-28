@@ -1,9 +1,10 @@
 use super::{
-    Break, Gap, Item, LineRules, Reduction, currency, digit, expand_gaps, expand_words, han,
-    neighbors, numeric_pair,
+    Break, Gap, Item, LineRules, Reduction, currency, digit, distribute, expand_gaps, expand_words,
+    han, neighbors, numeric_pair,
 };
 use crate::css::types::WordBreak;
-use crate::settings::KoreanWrapping;
+use crate::settings::{KoreanSettings, KoreanWrapping};
+use unicode_script::{Script, UnicodeScript};
 
 pub(super) fn hangul(ch: char) -> bool {
     matches!(ch, '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' |
@@ -20,7 +21,7 @@ pub(super) fn vertical_stop(
     if !(hangul(before)
         || han(before)
         || "）’”」』".contains(before)
-        || local && (")]}>℃℉%％".contains(before) || digit(before)))
+        || local && (")]}>".contains(before) || suffix(before) || digit(before)))
     {
         return None;
     }
@@ -34,6 +35,10 @@ pub(super) fn vertical_stop(
         '.' | '．' => Some('。'),
         _ => Some('、'),
     }
+}
+
+fn suffix(ch: char) -> bool {
+    "%％℃℉‰‱°".contains(ch) || ('㎀'..='㏟').contains(&ch)
 }
 
 fn numeral(ch: char) -> bool {
@@ -52,7 +57,7 @@ enum Class {
     Stop,
     Iteration,
     Prolonged,
-    Space,
+    Kana,
     Hangul,
     Hanja,
     Math,
@@ -61,42 +66,44 @@ enum Class {
 
 fn class(ch: char) -> Class {
     match ch {
-        '（' | '｛' | '［' | '〔' | '《' | '〈' | '「' | '『' | '‘' | '“' | '【' => {
-            Class::Open
-        }
-        '）' | '｝' | '］' | '〕' | '》' | '〉' | '」' | '』' | '’' | '”' | '】' => {
-            Class::Close
-        }
+        '（' | '｛' | '［' | '〔' | '《' | '〈' | '「' | '『' | '‘' | '“' | '【' | '︵' | '︷'
+        | '︹' | '︻' | '︽' | '︿' | '﹁' | '﹃' | '﹇' => Class::Open,
+        '）' | '｝' | '］' | '〕' | '》' | '〉' | '」' | '』' | '’' | '”' | '】' | '︶' | '︸'
+        | '︺' | '︼' | '︾' | '﹀' | '﹂' | '﹄' | '﹈' => Class::Close,
         '(' | '[' | '{' => Class::LatinOpen,
         ')' | ']' | '}' => Class::LatinClose,
-        '‐' | '-' | '—' | '〜' | '～' => Class::Hyphen,
+        '‐' | '-' | '—' | '︱' | '〜' | '～' => Class::Hyphen,
         '？' | '！' | '?' | '!' => Class::Dividing,
         '·' | '・' | ':' | ';' | '：' | '；' => Class::Middle,
         '.' | '。' | '．' | ',' | '、' | '，' => Class::Stop,
         '〃' | '々' => Class::Iteration,
         'ー' => Class::Prolonged,
-        '\u{3000}' | '\u{2002}' => Class::Space,
         '＝' | '≠' | '＜' | '＞' | '≦' | '≧' | '⊆' | '⊇' | '∪' | '∩' | '＋' | '－' | '÷' | '×'
         | '+' | '=' | '−' | '<' | '>' => Class::Math,
         _ if hangul(ch) => Class::Hangul,
         _ if han(ch) => Class::Hanja,
+        _ if matches!(ch.script(), Script::Hiragana | Script::Katakana) => Class::Kana,
         _ => Class::Other,
     }
 }
 
-fn inseparable(a: char, b: char) -> bool {
-    a == b && "—―…‥".contains(a)
-        || numeric_pair(a, b)
-        || currency(a) && numeral(b)
-        || numeral(a) && "%％℃℉".contains(b)
+fn western(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch.script() == Script::Latin
 }
 
-pub(super) struct Klreq(pub KoreanWrapping);
+fn inseparable(a: char, b: char) -> bool {
+    a == b && "—―…‥︰︱".contains(a)
+        || numeric_pair(a, b)
+        || currency(a) && numeral(b)
+        || numeral(a) && suffix(b)
+}
+
+pub(super) struct Klreq(pub KoreanSettings);
 
 impl LineRules for Klreq {
     fn word_break(&self, a: char, b: char, css: WordBreak) -> WordBreak {
         if hangul(a) || han(a) || hangul(b) || han(b) {
-            match self.0 {
+            match self.0.wrapping {
                 KoreanWrapping::Character => return WordBreak::Normal,
                 KoreanWrapping::Word => return WordBreak::KeepAll,
                 KoreanWrapping::Auto => (),
@@ -107,12 +114,44 @@ impl LineRules for Klreq {
 
     fn prepare(&self, items: &mut [Item]) {
         use Class::*;
+        for i in 0..items.len() {
+            let ch = items[i].first;
+            if items[i].space() {
+                let item = &mut items[i];
+                let space =
+                    item.unit.base_advance - item.style.letter_spacing + item.style.word_spacing;
+                item.minimum = item.width - space.max(0.0) * (1.0 - self.0.minimum_word_spacing);
+            } else if items[i].single()
+                && !items[i].in_word
+                && matches!(ch, '“' | '‘' | '”' | '’' | '·' | ':' | ';')
+            {
+                let before = i > 0
+                    && matches!(
+                        class(items[i - 1].last),
+                        Close | Open | Hangul | Hanja | Middle
+                    );
+                let after = items
+                    .get(i + 1)
+                    .is_some_and(|next| matches!(class(next.first), Open | Close | Hangul | Hanja));
+                if before || after {
+                    let leading = match class(ch) {
+                        Open => 1.0,
+                        Close => 0.0,
+                        _ => 0.5,
+                    };
+                    items[i].set_cells(1.0, leading);
+                }
+            }
+        }
         for i in 1..items.len() {
             let (left, right) = neighbors(items, i);
             let (a, b) = (left.last, right.first);
             let pair = (class(a), class(b));
 
-            let joined = inseparable(a, b);
+            let joined = inseparable(a, b)
+                || self.0.wrapping == KoreanWrapping::Word
+                    && !a.is_whitespace()
+                    && !b.is_whitespace();
             if joined
                 || matches!(pair.0, Open | LatinOpen)
                 || matches!(
@@ -128,10 +167,12 @@ impl LineRules for Klreq {
                 right.before = Break::Allowed;
             }
 
+            if left.in_word || right.in_word {
+                continue;
+            }
             match pair {
-                (Close | Open | Middle, Open) => {
-                    right.adjustable(Reduction::Bracket, 1.0);
-                    right.trim();
+                (Open | Close | Middle, Open) if right.single() => {
+                    right.gap = Gap::Trim(right.em() / 2.0);
                 }
                 (Close, Close | Middle) => {
                     left.adjustable(Reduction::Bracket, 0.0);
@@ -146,27 +187,36 @@ impl LineRules for Klreq {
                         left.em()
                     } else {
                         right.em()
-                    } / 8.0,
+                    } * self.0.symbol_spacing,
                 );
-            } else if !joined && matches!(pair, (Hangul | Hanja, Hangul | Hanja)) {
+            } else if !joined
+                && (matches!(pair, (Hangul | Hanja | Kana, Hangul | Hanja | Kana))
+                    || matches!(pair.0, Hangul | Hanja) && western(b)
+                    || matches!(pair.1, Hangul | Hanja) && western(a))
+            {
                 right.gap = Gap::Expandable;
             }
         }
     }
 
     fn avoid_orphan(&self, items: &[Item], count: usize, next_length: f32) -> usize {
-        super::avoid_single_character(
+        super::avoid_short_last_line(
             items,
             count,
             next_length,
-            |ch| hangul(ch) || han(ch),
-            |ch| {
-                matches!(
-                    class(ch),
-                    Class::Close | Class::LatinClose | Class::Dividing | Class::Stop
-                )
-            },
+            self.0.minimum_last_line as usize,
+            char::is_alphanumeric,
+            |ch| !matches!(class(ch), Class::Other | Class::Math) || "—―…‥︰︱".contains(ch),
         )
+    }
+
+    fn reduce(&self, items: &mut [Item], excess: f32) {
+        distribute(
+            items,
+            excess,
+            |item| item.width - item.minimum,
+            |item, amount| item.width -= amount,
+        );
     }
 
     fn expand(&self, items: &mut [Item], extra: f32) {

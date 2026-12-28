@@ -1,6 +1,6 @@
 use super::{
-    Break, EPS, Gap, Item, LineRules, Reduction, currency, digit, expand_gaps, han, neighbors,
-    numeric_prefix,
+    Break, EPS, Gap, Item, LineRules, Reduction, currency, digit, distribute, expand_gaps, han,
+    neighbors, numeric_prefix,
 };
 use crate::css::types::LineBreak;
 use crate::font::Fonts;
@@ -178,13 +178,6 @@ impl ChinesePunctuation {
     }
 }
 
-fn set_cells(item: &mut Item, cells: f32) {
-    let delta = cells * item.em() - (item.unit.base_advance - item.style.letter_spacing);
-    item.width += delta;
-    item.shift += delta / 2.0;
-    item.minimum = item.width;
-}
-
 fn widths(item: &mut Item, vertical: bool, punctuation: ChinesePunctuation, beside_han: bool) {
     use Class::*;
     if item.space() {
@@ -202,7 +195,7 @@ fn widths(item: &mut Item, vertical: bool, punctuation: ChinesePunctuation, besi
     let mark = class(item.first);
     if matches!(mark, Dash | Ellipsis) && item.text.chars().all(|ch| ch == item.first) {
         let cells = if item.first == '⸺' { 2.0 } else { 1.0 };
-        set_cells(item, cells * item.text.chars().count() as f32);
+        item.set_cells(cells * item.text.chars().count() as f32, 0.5);
         return;
     }
     if !item.single() || matches!(mark, Han | Western | Other) {
@@ -213,7 +206,7 @@ fn widths(item: &mut Item, vertical: bool, punctuation: ChinesePunctuation, besi
     if beside_han && matches!(item.first, '“' | '”' | '‘' | '’') {
         let advance = item.unit.base_advance - item.style.letter_spacing;
         if advance < item.em() - EPS {
-            set_cells(item, 1.0);
+            item.set_cells(1.0, 0.5);
             let bias = (item.em() * 0.25).min((item.em() - advance) * 0.5);
             item.shift += if mark == Open { bias } else { -bias };
         }
@@ -225,14 +218,14 @@ fn widths(item: &mut Item, vertical: bool, punctuation: ChinesePunctuation, besi
         }
         Close => item.adjustable(Reduction::Bracket, 0.0),
         Middle => {
-            set_cells(item, if centered { 1.0 } else { 0.5 });
+            item.set_cells(if centered { 1.0 } else { 0.5 }, 0.5);
             if centered {
                 item.adjustable(Reduction::Middle, 0.5);
             }
         }
-        Solidus if !centered && (item.first == '／' || beside_han) => set_cells(item, 0.5),
+        Solidus if !centered && (item.first == '／' || beside_han) => item.set_cells(0.5, 0.5),
         Connector if !centered && beside_han && matches!(item.first, '-' | '‐' | '–') => {
-            set_cells(item, 0.5);
+            item.set_cells(0.5, 0.5);
         }
         Pause => item.adjustable(Reduction::Pause, leading),
         Colon if !vertical => item.adjustable(Reduction::Pause, leading),
@@ -405,13 +398,21 @@ impl LineRules for Clreq {
     }
 
     fn avoid_orphan(&self, items: &[Item], count: usize, next_length: f32) -> usize {
-        if !self.options.avoid_orphan {
+        if !self.options.avoid_orphan || !han(items[count - 1].first) {
             return count;
         }
-        super::avoid_single_character(items, count, next_length, han, |ch| {
+        super::avoid_short_last_line(items, count, next_length, 2, han, |ch| {
             matches!(
                 class(ch),
-                Class::Close | Class::Period | Class::Exclamation | Class::Pause
+                Class::Open
+                    | Class::Close
+                    | Class::Period
+                    | Class::Exclamation
+                    | Class::Pause
+                    | Class::Colon
+                    | Class::Ellipsis
+                    | Class::Dash
+                    | Class::Middle
             )
         })
     }
@@ -494,30 +495,4 @@ impl LineRules for Clreq {
             expand_gaps(items, extra);
         }
     }
-}
-
-fn distribute(
-    items: &mut [Item],
-    mut need: f32,
-    room: impl Fn(&Item) -> f32,
-    apply: impl Fn(&mut Item, f32),
-) -> f32 {
-    while need > EPS {
-        let count = items.iter().filter(|item| room(item) > EPS).count();
-        if count == 0 {
-            break;
-        }
-        let share = need / count as f32;
-        let mut used = 0.0;
-        for item in items.iter_mut() {
-            let available = room(item);
-            if available > EPS {
-                let amount = share.min(available);
-                apply(item, amount);
-                used += amount;
-            }
-        }
-        need -= used;
-    }
-    need
 }

@@ -88,6 +88,7 @@ enum Gap {
     Solid,
     Expandable,
     Fixed(f32),
+    Trim(f32),
     Mixed { natural: f32, width: f32 },
 }
 
@@ -95,6 +96,7 @@ impl Gap {
     fn width(self) -> f32 {
         match self {
             Gap::Solid | Gap::Expandable => 0.0,
+            Gap::Trim(amount) => -amount,
             Gap::Fixed(width) | Gap::Mixed { width, .. } => width,
         }
     }
@@ -151,6 +153,13 @@ impl Item<'_> {
 
     fn single(&self) -> bool {
         self.unit.text.len() == self.first.len_utf8() && self.unit.atom == 0 && !self.unit.has_ruby
+    }
+
+    fn set_cells(&mut self, cells: f32, leading: f32) {
+        let delta = cells * self.em() - (self.unit.base_advance - self.style.letter_spacing);
+        self.width += delta;
+        self.shift += delta * leading;
+        self.minimum = self.width;
     }
 
     fn reduce(&mut self, amount: f32) {
@@ -365,6 +374,30 @@ fn apply_wrapping(
             right.before = Break::Emergency;
         }
     }
+    keep_annotations(items, &source.boxes);
+}
+
+fn keep_annotations(items: &mut [Item], boxes: &[InlineBox]) {
+    for b in boxes {
+        if !matches!(
+            b.style.vertical_align,
+            VerticalAlign::Super | VerticalAlign::Sub
+        ) {
+            continue;
+        }
+        let start = items.partition_point(|item| item.unit.text.start < b.text.start);
+        let mut in_number = true;
+        for item in items[start..]
+            .iter_mut()
+            .take_while(|item| item.unit.text.start < b.text.end)
+        {
+            if item.unit.text.start == b.text.start || in_number && item.first.is_alphanumeric() {
+                item.gap = Gap::Solid;
+                item.before = Break::Prohibited;
+            }
+            in_number = item.last.is_alphanumeric();
+        }
+    }
 }
 
 impl ParagraphComposer<'_> {
@@ -438,7 +471,7 @@ impl ParagraphComposer<'_> {
                 vertical: self.vertical,
                 hanging_room: self.settings.hanging.then_some(self.hanging_room),
             },
-            Mode::Korean => &klreq::Klreq(self.settings.korean_wrapping),
+            Mode::Korean => &klreq::Klreq(self.settings.korean),
             Mode::English => &english::English,
         };
         let mut items = self.items(rules);
@@ -510,6 +543,13 @@ impl ParagraphComposer<'_> {
             first.gap = Gap::Solid;
             if first.trim_head {
                 first.trim();
+            }
+        }
+        for item in &mut *visible {
+            if let Gap::Trim(amount) = item.gap {
+                item.width -= amount;
+                item.shift -= amount;
+                item.gap = Gap::Solid;
             }
         }
         if let Some(last) = visible.last_mut()
@@ -620,35 +660,45 @@ fn fit(items: &[Item], limit: f32) -> (usize, LineEnd) {
     )
 }
 
-fn avoid_single_character(
+fn avoid_short_last_line(
     items: &[Item],
     count: usize,
     next_length: f32,
-    character: impl Fn(char) -> bool,
+    minimum: usize,
+    letter: impl Fn(char) -> bool,
     punctuation: impl Fn(char) -> bool,
 ) -> usize {
-    if count < 3
-        || !character(items[count].first)
-        || !items[count].single()
-        || !items[count + 1..]
-            .iter()
-            .all(|item| item.space() || punctuation(item.first))
-    {
+    let letters = |item: &Item| {
+        item.text
+            .graphemes(true)
+            .filter(|s| letter(s.chars().next().unwrap()))
+            .count()
+    };
+    let mut length = 0;
+    for item in &items[count..] {
+        if !item.space() && !letter(item.first) && !punctuation(item.first) {
+            return count;
+        }
+        length += letters(item);
+        if length >= minimum {
+            return count;
+        }
+    }
+    if length == 0 {
         return count;
     }
-    let candidate = count - 1;
-    if items[candidate].before == Break::Allowed
-        && character(items[candidate].first)
-        && items[candidate].single()
-        && items[..candidate]
-            .iter()
-            .filter(|item| character(item.first))
-            .take(2)
-            .count()
-            == 2
-        && fit(&items[candidate..], next_length).0 == items.len() - candidate
-    {
-        return candidate;
+    for candidate in (1..count).rev() {
+        let item = &items[candidate];
+        length += letters(item);
+        if length < minimum || item.before != Break::Allowed || item.space() {
+            continue;
+        }
+        let previous = items[..candidate].iter().map(letters).sum::<usize>();
+        let tail = &items[candidate..];
+        if previous >= minimum && fit(tail, next_length).0 == tail.len() {
+            return candidate;
+        }
+        break;
     }
     count
 }
@@ -672,4 +722,30 @@ fn expand_gaps(items: &mut [Item], extra: f32) {
     for item in items.iter_mut().filter(|item| item.gap == Gap::Expandable) {
         item.gap = Gap::Fixed(extra / count as f32);
     }
+}
+
+fn distribute(
+    items: &mut [Item],
+    mut need: f32,
+    room: impl Fn(&Item) -> f32,
+    apply: impl Fn(&mut Item, f32),
+) -> f32 {
+    while need > EPS {
+        let count = items.iter().filter(|item| room(item) > EPS).count();
+        if count == 0 {
+            break;
+        }
+        let share = need / count as f32;
+        let mut used = 0.0;
+        for item in items.iter_mut() {
+            let available = room(item);
+            if available > EPS {
+                let amount = share.min(available);
+                apply(item, amount);
+                used += amount;
+            }
+        }
+        need -= used;
+    }
+    need
 }

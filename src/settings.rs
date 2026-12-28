@@ -60,6 +60,25 @@ pub enum KoreanWrapping {
     Word,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct KoreanSettings {
+    pub wrapping: KoreanWrapping,
+    pub minimum_word_spacing: f32,
+    pub minimum_last_line: u8,
+    pub symbol_spacing: f32,
+}
+
+impl Default for KoreanSettings {
+    fn default() -> Self {
+        Self {
+            wrapping: KoreanWrapping::Auto,
+            minimum_word_spacing: 1.0,
+            minimum_last_line: 2,
+            symbol_spacing: 0.125,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ChinesePunctuation {
     Auto,
@@ -172,7 +191,7 @@ pub struct Settings {
     pub user_css: String,
     pub composer: Composer,
     pub chinese: ChineseSettings,
-    pub korean_wrapping: KoreanWrapping,
+    pub korean: KoreanSettings,
     pub kinsoku: Kinsoku,
     pub reduction: Reduction,
     pub line_end: LineEnd,
@@ -217,7 +236,7 @@ impl Default for Settings {
             user_css: String::new(),
             composer: Composer::Jlreq,
             chinese: ChineseSettings::default(),
-            korean_wrapping: KoreanWrapping::Auto,
+            korean: KoreanSettings::default(),
             kinsoku: Kinsoku::Strict,
             reduction: Reduction::Jlreq,
             line_end: LineEnd::Standard,
