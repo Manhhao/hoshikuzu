@@ -1,11 +1,11 @@
 use super::{Gap, Item, Mode, han, neighbors};
 use crate::css::types::RubyPosition;
-use crate::font::Fonts;
+use crate::font::{FaceId, Fonts};
 use crate::geom::Rect;
 use crate::settings::ZhuyinPosition;
 use crate::shape::{Glyph, ShapedParagraph, Unit};
 use crate::style::UNDERLINE;
-use crate::tree::{Paragraph, Ruby, Tree};
+use crate::tree::{Paragraph, Ruby, Span, Tree};
 use std::ops::Range;
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
@@ -297,6 +297,33 @@ impl Zhuyin {
             first..paragraph.glyphs.len() as u32,
             (unit.annotation_size, 0.0),
         )
+    }
+}
+
+impl Mode {
+    pub(crate) fn emphasis_after(
+        self,
+        fonts: &mut Fonts,
+        span: &Span,
+        face: FaceId,
+        mark: &Glyph,
+        vertical: bool,
+    ) -> f32 {
+        let size = span.style.font_size;
+        if vertical {
+            return -span.emphasis_edge(size, true, size / 2.0) - mark.size / 2.0;
+        }
+        if matches!(self, Self::Chinese(..))
+            && let Some([_, _, _, top]) = fonts.glyph_bounds_em(mark.face, mark.id)
+        {
+            let edge = -fonts.faces[face as usize].ideographic_bottom * size;
+            return -span.emphasis_edge(size, false, edge)
+                - size / 8.0
+                - top * mark.size
+                - mark.block_offset;
+        }
+        let edge = -fonts.faces[face as usize].descent * size;
+        -span.emphasis_edge(size, false, edge) - fonts.faces[mark.face as usize].ascent * mark.size
     }
 }
 

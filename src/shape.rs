@@ -1289,17 +1289,11 @@ impl Shaper {
         let template: Vec<Glyph> = paragraph.glyphs.drain(at..).collect();
         let metrics = &self.fonts.faces[face as usize];
 
-        let after = self.composition.is_some() && style.emphasis_position.after(self.vertical);
-        let offset = if after {
-            let (edge, ascent) = if self.vertical {
-                (size / 2.0, 0.5)
-            } else {
-                (
-                    -metrics.descent * size,
-                    self.fonts.faces[mark_face as usize].ascent,
-                )
-            };
-            -span.emphasis_edge(size, self.vertical, edge) - ascent * size * MARK_SIZE
+        let offset = if let Some(mode) = self.composition
+            && style.emphasis_position.after(self.vertical)
+            && let Some(glyph) = template.first()
+        {
+            mode.emphasis_after(&mut self.fonts, span, face, glyph, self.vertical)
         } else if self.vertical {
             size * (1.0 + MARK_SIZE) / 2.0
         } else if self.is_jlreq {
