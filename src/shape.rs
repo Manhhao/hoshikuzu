@@ -356,7 +356,8 @@ enum RunKind {
     Sideways,
     Horizontal,
     RightToLeft,
-    Combined(u8),
+    Combined,
+    Punctuation(u8),
     Atom,
     Break,
 }
@@ -1025,8 +1026,8 @@ impl Shaper {
                         )
                     });
                 }
-                RunKind::Combined(cells) => {
-                    let unit = self.combined_unit(paragraph, &run, span, first_glyph, cells);
+                RunKind::Combined | RunKind::Punctuation(_) => {
+                    let unit = self.combined_unit(paragraph, &run, span, first_glyph);
                     paragraph.units.push(unit);
                 }
                 _ => self.push_cluster_units(paragraph, text, &run, style),
@@ -1056,10 +1057,12 @@ impl Shaper {
         run: &Run,
         span: &Span,
         first_glyph: u32,
-        cells: u8,
     ) -> Unit {
         let size = span.style.font_size;
-        let advance = cells as f32 * size;
+        let advance = match run.kind {
+            RunKind::Punctuation(cells) => cells as f32 * size,
+            _ => size,
+        };
         let metrics = &self.fonts.faces[run.face as usize];
         let width: f32 = self.clusters.iter().map(|cluster| cluster.advance).sum();
         let x_scale = (advance / width).min(1.0);
@@ -1079,9 +1082,15 @@ impl Shaper {
                     glyph.inline_offset = advance / 2.0 + (x - width / 2.0) * x_scale;
                 }
 
-                glyph.shaped_offset = glyph.inline_offset;
                 glyph.x_scale = x_scale;
-                glyph.text = run.text.clone();
+                if run.kind == RunKind::Combined {
+                    glyph.shaped_offset = glyph.inline_offset;
+                    glyph.text = run.text.clone();
+                } else if self.vertical {
+                    glyph.shaped_offset = glyph.inline_offset;
+                } else {
+                    glyph.shaped_offset *= x_scale;
+                }
             }
 
             pen += cluster.advance;
@@ -2056,7 +2065,7 @@ impl Shaper {
                 } else if span.atom != 0 {
                     RunKind::Atom
                 } else if tcy {
-                    RunKind::Combined(1)
+                    RunKind::Combined
                 } else if base_rubies.is_some()
                     && let Some((count, cells)) = punctuation.and_then(|p| {
                         p.combined_marks(ch, chars.as_str(), &span.style, self.vertical, |c| {
@@ -2066,7 +2075,7 @@ impl Shaper {
                 {
                     let (k, last) = chars.nth(count - 2).unwrap();
                     end = span.text.start + (k + last.len_utf8()) as u32;
-                    RunKind::Combined(cells)
+                    RunKind::Punctuation(cells)
                 } else if level % 2 == 1 {
                     RunKind::RightToLeft
                 } else if !self.vertical {
@@ -2091,7 +2100,7 @@ impl Shaper {
                 let separate = touches_space
                     || replacement.is_some()
                     || matches!(kind, RunKind::Break | RunKind::Atom)
-                    || !tcy && matches!(kind, RunKind::Combined(_))
+                    || matches!(kind, RunKind::Punctuation(_))
                     || self.split_pairs.is_some_and(|level| {
                         !tcy && slice[..k].ends_with(ch) && jlreq::splits_pair(ch, level)
                     });

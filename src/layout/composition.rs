@@ -54,6 +54,9 @@ impl Mode {
 }
 
 pub(super) fn keep_lines(pieces: &mut [Piece], height: f32) {
+    if let Some(last) = pieces.last_mut() {
+        last.keeps_with_next = false;
+    }
     for group in pieces.split_inclusive_mut(|p| !p.keeps_with_next && !p.keep_lines) {
         if group.last().unwrap().end - group[0].start <= height + EPS {
             for piece in group {
