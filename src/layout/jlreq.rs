@@ -34,6 +34,7 @@ pub const IDEOGRAPH: u8 = 19;
 pub const ORNAMENTED: u8 = 21;
 pub const SIMPLE_RUBY: u8 = 22;
 pub const JUKUGO_RUBY: u8 = 23;
+pub const GROUPED_NUMERAL: u8 = 24;
 pub const WESTERN_SPACE: u8 = 26;
 pub const WESTERN: u8 = 27;
 pub const TATE_CHU_YOKO: u8 = 30;
@@ -244,6 +245,11 @@ pub(crate) fn splits_pair(ch: char, kinsoku: Kinsoku) -> bool {
     }
 }
 
+// §3.1.10
+fn inseparable_pair(before: char, after: char) -> bool {
+    before == after || matches!((before, after), ('〳' | '〴', '〵'))
+}
+
 // Table 2
 pub fn can_break(pair: &Pair, kinsoku: Kinsoku) -> bool {
     let (before, after) = (pair.before, pair.after);
@@ -255,10 +261,7 @@ pub fn can_break(pair: &Pair, kinsoku: Kinsoku) -> bool {
             // C.2 notes 4 and 8
             break_note::SPACE_AFTER_DIVIDING_PUNCTUATION | break_note::JUKUGO_RUBY_BASES => true,
             // C.2 note 5
-            break_note::INSEPARABLE_PAIR => {
-                pair.before_char != pair.after_char
-                    && !matches!((pair.before_char, pair.after_char), ('〳' | '〴', '〵'))
-            }
+            break_note::INSEPARABLE_PAIR => !inseparable_pair(pair.before_char, pair.after_char),
             // C.2 notes 6, 7 and 13
             break_note::ORNAMENTED_COMPLEX
             | break_note::SIMPLE_RUBY_COMPLEX
@@ -559,6 +562,58 @@ pub fn items_into(
 
         item
     }));
+    group_numerals(out);
+}
+
+// §3.2.6, A.24
+fn group_numerals(items: &mut [Item]) {
+    let digit = |item: &Item| {
+        item.class == WESTERN && item.first_char.is_ascii_digit() && item.char_count == 1
+    };
+    let mut i = 0;
+    while i < items.len() {
+        if !digit(&items[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < items.len() && digit(&items[i]) {
+            i += 1;
+        }
+        let first = i;
+        while first - start <= 3
+            && i + 3 < items.len()
+            && !items[i].is_hard_break
+            && matches!(
+                items[i].first_char,
+                ' ' | ',' | '\u{2009}' | '\u{00a0}' | '\u{202f}'
+            )
+            && matches!(items[i].class, WESTERN_SPACE | WESTERN)
+            && items[i + 1..i + 4].iter().all(digit)
+            && !items.get(i + 4).is_some_and(digit)
+        {
+            i += 4;
+        }
+        if i == first && (items[start].advance - items[start].size / 2.0).abs() > EPS {
+            continue;
+        }
+        if i + 1 < items.len()
+            && items[i].class == WESTERN
+            && items[i].first_char == '.'
+            && digit(&items[i + 1])
+        {
+            i += 1;
+            while i < items.len() && digit(&items[i]) {
+                i += 1;
+            }
+        }
+        for item in &mut items[start..i] {
+            if item.first_char.is_whitespace() {
+                item.advance = item.size / 4.0;
+            }
+            item.class = GROUPED_NUMERAL;
+        }
+    }
 }
 
 fn is_ruby(item: &Item) -> bool {
@@ -566,7 +621,7 @@ fn is_ruby(item: &Item) -> bool {
 }
 
 fn is_western(item: &Item) -> bool {
-    matches!(item.class, WESTERN | WESTERN_SPACE)
+    matches!(item.class, GROUPED_NUMERAL | WESTERN | WESTERN_SPACE)
         || item.class == IDEOGRAPH && (item.first_char as u32) < 0x100
 }
 
@@ -636,7 +691,7 @@ fn glue_between(before: &Item, after: &Item, options: &Options) -> Glue {
     let same_complex = before.complex_id != 0 && before.complex_id == after.complex_id;
     let inseparable = before_class == INSEPARABLE as usize
         && after_class == INSEPARABLE as usize
-        && before.last_char == after.first_char;
+        && inseparable_pair(before.last_char, after.first_char);
     let cell_index = before_class * 32 + after_class;
     let cell = SPACING[cell_index];
     let quarter = |item: &Item| item.size / 4.0;
@@ -670,6 +725,7 @@ fn glue_between(before: &Item, after: &Item, options: &Options) -> Glue {
         after,
         after_class,
         &expansion_cell,
+        glue.natural,
         (same_complex, inseparable),
         options,
     );
@@ -686,7 +742,7 @@ fn glue_between(before: &Item, after: &Item, options: &Options) -> Glue {
     };
 
     glue.breakable = can_break(&pair, options.kinsoku);
-    glue.after_pair = inseparable;
+    glue.after_pair = inseparable && before.last_char == after.first_char;
     glue.after_dividing_punctuation = pair.before == DIVIDING_PUNCTUATION;
 
     glue
@@ -754,6 +810,7 @@ fn expansion(
     after: &Item,
     after_class: usize,
     expansion_cell: &TableCell,
+    natural: f32,
     (same_complex, inseparable): (bool, bool),
     options: &Options,
 ) -> Adjustment {
@@ -762,7 +819,11 @@ fn expansion(
     let numeral_abbreviation =
         after_class == POSTFIXED_ABBREVIATION as usize && is_numeral(before.last_char);
     let bounded = Adjustment {
-        amount: (expansion_cell.limit - expansion_cell.amount) * em,
+        amount: if expansion_cell.amount > 0.0 {
+            natural * (expansion_cell.limit / expansion_cell.amount - 1.0)
+        } else {
+            expansion_cell.limit * em
+        },
         step: expansion_cell.step,
     };
     let quarter_em = Adjustment {
