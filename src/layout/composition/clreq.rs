@@ -5,7 +5,8 @@ use super::{
 use crate::css::types::LineBreak;
 use crate::font::Fonts;
 use crate::settings::{ChineseProhibition, ChinesePunctuation, ChineseSettings, MixedSpacing};
-use crate::shape::{Glyph, Stretch};
+use crate::shape::{Glyph, Stretch, is_mark};
+use crate::style::{Orientation, Style};
 use unicode_script::{Script, UnicodeScript};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -90,7 +91,44 @@ fn centered(choice: ChinesePunctuation, locale: Option<&str>) -> bool {
     fallback
 }
 
+pub(super) fn rotates(ch: char) -> bool {
+    matches!(
+        class(ch),
+        Class::Open | Class::Close | Class::Dash | Class::Ellipsis
+    ) || matches!(ch, '～' | '〜' | '＿' | '﹏')
+}
+
 impl ChinesePunctuation {
+    pub(crate) fn combined_marks(
+        self,
+        first: char,
+        following: &str,
+        style: &Style,
+        vertical: bool,
+        covers: impl Fn(char) -> bool,
+    ) -> Option<(usize, u8)> {
+        if !matches!(first, '！' | '？')
+            || vertical && style.orientation == Orientation::Sideways
+            || !vertical && centered(self, style.locale.as_deref())
+        {
+            return None;
+        }
+        let mut chars = following.chars();
+        let second = chars.next()?;
+        if !matches!(second, '！' | '？') || !covers(second) {
+            return None;
+        }
+        let third = chars.next();
+        if !vertical
+            && second == first
+            && third == Some(first)
+            && !chars.next().is_some_and(is_mark)
+        {
+            return Some((3, 2));
+        }
+        (!third.is_some_and(is_mark)).then_some((2, 1))
+    }
+
     pub(crate) fn position_glyph(
         self,
         fonts: &mut Fonts,
@@ -103,6 +141,26 @@ impl ChinesePunctuation {
         let range = glyph.text.start as usize..glyph.text.end as usize;
         let mark = &text[range.clone()];
         let half = matches!(mark, "／" | "/" | "-" | "‐" | "–");
+        if matches!(mark, "…" | "⋯" | "……" | "⋯⋯")
+            && let Some([left, low, right, high]) = fonts.glyph_bounds_em(glyph.face, glyph.id)
+        {
+            let x = (left + right) / 2.0;
+            let y = (low + high) / 2.0;
+            if vertical && !glyph.sideways {
+                glyph.inline_offset = advance / 2.0 + y * glyph.size;
+                glyph.block_offset = -x * glyph.size;
+            } else {
+                let center = if vertical {
+                    0.0
+                } else {
+                    fonts.faces[glyph.face as usize].ideographic_bottom + 0.5
+                };
+                glyph.inline_offset = advance / 2.0 - x * glyph.size;
+                glyph.block_offset = (center - y) * glyph.size;
+            }
+            glyph.shaped_offset = glyph.inline_offset;
+            return;
+        }
         if glyph.id == 0
             || !half
                 && (glyph.sideways
@@ -230,6 +288,9 @@ fn widths(item: &mut Item, vertical: bool, punctuation: ChinesePunctuation, besi
         Pause => item.adjustable(Reduction::Pause, leading),
         Colon if !vertical => item.adjustable(Reduction::Pause, leading),
         Period => item.adjustable(Reduction::Stop, leading),
+        Exclamation if matches!(item.first, '‼' | '⁇' | '⁈' | '⁉') => {
+            item.set_cells(1.0, 0.5)
+        }
         Exclamation if !centered && !vertical => item.adjustable(Reduction::Stop, 0.0),
         _ => (),
     }
@@ -332,7 +393,7 @@ impl LineRules for Clreq {
             let quote = matches!(items[i].first, '“' | '”' | '‘' | '’');
             let local = |ch| han(ch) || quote && "「」『』《》。，、！？：；（）…".contains(ch);
             let beside_han = next.is_some_and(local)
-                || i > 0 && local(items[i - 1].last) && !next.is_some_and(digit);
+                || i > 0 && local(items[i - 1].last) && (quote || !next.is_some_and(digit));
             widths(
                 &mut items[i],
                 self.vertical,
@@ -343,6 +404,7 @@ impl LineRules for Clreq {
         let mut repeated = 0;
         for i in 1..items.len() {
             let next = items.get(i + 1).map(|item| item.first);
+            let previous = i.checked_sub(2).map(|j| items[j].last);
             let (left, right) = neighbors(items, i);
             let (a, b) = (left.last, right.first);
             let pair = (class(a), class(b));
@@ -361,7 +423,13 @@ impl LineRules for Clreq {
                 (
                     Close | Pause | Colon | Period | Exclamation,
                     Close | Pause | Colon | Period | Exclamation,
-                ) => left.trim(),
+                ) => {
+                    if left.reduction == Reduction::None {
+                        right.trim();
+                    } else {
+                        left.trim();
+                    }
+                }
                 _ => (),
             }
 
@@ -382,6 +450,8 @@ impl LineRules for Clreq {
                 && !b.is_whitespace()
                 && !matches!(pair.0, Open | Connector | Solidus)
                 && !matches!(pair.1, Close | Connector | Solidus)
+                && !(a == '—' && left.single() && previous != Some(a))
+                && !(b == '—' && right.single() && next != Some(b))
                 && (pair.0 == Han || pair.1 == Han)
             {
                 right.gap = Gap::Expandable;
@@ -424,9 +494,8 @@ impl LineRules for Clreq {
                 Reduction::Bracket | Reduction::Pause | Reduction::Stop
             )
         {
-            let amount = excess.min(last.width - last.minimum);
-            last.reduce(amount);
-            excess -= amount;
+            excess -= last.width - last.minimum;
+            last.trim();
         }
         for kind in [
             Reduction::Word,

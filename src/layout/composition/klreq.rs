@@ -37,6 +37,10 @@ pub(super) fn vertical_stop(
     }
 }
 
+pub(super) fn rotates(ch: char) -> bool {
+    matches!(class(ch), Class::Open | Class::Close | Class::Hyphen) && !('︰'..='﹈').contains(&ch)
+}
+
 fn suffix(ch: char) -> bool {
     "%％℃℉‰‱°".contains(ch) || ('㎀'..='㏟').contains(&ch)
 }

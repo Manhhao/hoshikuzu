@@ -355,7 +355,7 @@ enum RunKind {
     Sideways,
     Horizontal,
     RightToLeft,
-    Combined,
+    Combined(u8),
     Atom,
     Break,
 }
@@ -1024,8 +1024,8 @@ impl Shaper {
                         )
                     });
                 }
-                RunKind::Combined => {
-                    let unit = self.combined_unit(paragraph, &run, span, first_glyph);
+                RunKind::Combined(cells) => {
+                    let unit = self.combined_unit(paragraph, &run, span, first_glyph, cells);
                     paragraph.units.push(unit);
                 }
                 _ => self.push_cluster_units(paragraph, text, &run, style),
@@ -1055,11 +1055,13 @@ impl Shaper {
         run: &Run,
         span: &Span,
         first_glyph: u32,
+        cells: u8,
     ) -> Unit {
         let size = span.style.font_size;
+        let advance = cells as f32 * size;
         let metrics = &self.fonts.faces[run.face as usize];
         let width: f32 = self.clusters.iter().map(|cluster| cluster.advance).sum();
-        let x_scale = (size / width).min(1.0);
+        let x_scale = (advance / width).min(1.0);
         let mut pen = 0.0;
 
         for cluster in &self.clusters {
@@ -1073,7 +1075,7 @@ impl Shaper {
                     glyph.inline_offset =
                         (0.5 + (metrics.ascent + metrics.descent) / 2.0) * size - y;
                 } else {
-                    glyph.inline_offset = size / 2.0 + (x - width / 2.0) * x_scale;
+                    glyph.inline_offset = advance / 2.0 + (x - width / 2.0) * x_scale;
                 }
 
                 glyph.shaped_offset = glyph.inline_offset;
@@ -1104,7 +1106,7 @@ impl Shaper {
                 size,
                 run.text.clone(),
                 glyphs,
-                size + span.style.letter_spacing,
+                advance + span.style.letter_spacing,
                 Stretch::Skip,
             )
         }
@@ -1996,9 +1998,11 @@ impl Shaper {
             let slice = &text[span.text.start as usize..span.text.end as usize];
             let first = slice.chars().next().unwrap();
 
-            for (k, ch) in slice.char_indices() {
+            let punctuation = self.composition.and_then(composition::Mode::punctuation);
+            let mut chars = slice.char_indices();
+            while let Some((k, ch)) = chars.next() {
                 let start = span.text.start + k as u32;
-                let end = start + ch.len_utf8() as u32;
+                let mut end = start + ch.len_utf8() as u32;
                 let is_emoji = slice[k + ch.len_utf8()..].starts_with('\u{fe0f}');
                 let replacement = forms.get(&start);
                 let face = if let Some(&(_, face)) = replacement {
@@ -2026,7 +2030,17 @@ impl Shaper {
                 } else if span.atom != 0 {
                     RunKind::Atom
                 } else if tcy {
-                    RunKind::Combined
+                    RunKind::Combined(1)
+                } else if base_rubies.is_some()
+                    && let Some((count, cells)) = punctuation.and_then(|p| {
+                        p.combined_marks(ch, chars.as_str(), &span.style, self.vertical, |c| {
+                            self.fonts.covers(face, c)
+                        })
+                    })
+                {
+                    let (k, last) = chars.nth(count - 2).unwrap();
+                    end = span.text.start + (k + last.len_utf8()) as u32;
+                    RunKind::Combined(cells)
                 } else if level % 2 == 1 {
                     RunKind::RightToLeft
                 } else if !self.vertical {
@@ -2036,7 +2050,9 @@ impl Shaper {
                         Orientation::Upright => RunKind::Upright,
                         Orientation::Sideways => RunKind::Sideways,
                         Orientation::Mixed
-                            if is_upright(display) || self.has_vertical_form(face, display) =>
+                            if is_upright(display)
+                                && !self.composition.is_some_and(|mode| mode.rotates(display))
+                                || self.has_vertical_form(face, display) =>
                         {
                             RunKind::Upright
                         }
@@ -2049,6 +2065,7 @@ impl Shaper {
                 let separate = touches_space
                     || replacement.is_some()
                     || matches!(kind, RunKind::Break | RunKind::Atom)
+                    || !tcy && matches!(kind, RunKind::Combined(_))
                     || self.split_pairs.is_some_and(|level| {
                         !tcy && slice[..k].ends_with(ch) && jlreq::splits_pair(ch, level)
                     });

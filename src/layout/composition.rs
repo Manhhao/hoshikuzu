@@ -32,6 +32,14 @@ impl Mode {
         }
     }
 
+    pub(crate) fn rotates(self, ch: char) -> bool {
+        match self {
+            Self::Chinese(_) => clreq::rotates(ch),
+            Self::Korean => klreq::rotates(ch),
+            Self::English => false,
+        }
+    }
+
     pub(crate) fn punctuation(self) -> Option<ChinesePunctuation> {
         match self {
             Self::Chinese(punctuation) => Some(punctuation),
@@ -558,18 +566,30 @@ impl ParagraphComposer<'_> {
             last.trim();
         }
         let content = &mut visible[..end - usize::from(line.hangs)];
-        let width = content
-            .iter()
-            .map(|item| item.width + item.gap.width())
-            .sum::<f32>();
+        let measure = |items: &[Item]| {
+            items
+                .iter()
+                .map(|item| item.width + item.gap.width())
+                .sum::<f32>()
+        };
+        let width = measure(content);
         let available = line.length - line.indent;
         let hang_spaces = !line.is_last || width + spaces > available + EPS;
-        let width = if hang_spaces { width } else { width + spaces };
+        let target = if hang_spaces {
+            available
+        } else {
+            available - spaces
+        };
         let justify = justifies(self.block, line.is_last, self.settings.expand_lines);
-        if width > available + EPS {
-            rules.reduce(content, width - available);
-        } else if justify && width < available - EPS {
-            rules.expand(content, available - width);
+        let mut extra = target - width;
+        if extra < -EPS {
+            rules.reduce(content, -extra);
+            if justify {
+                extra = target - measure(content);
+            }
+        }
+        if justify && extra > EPS {
+            rules.expand(content, extra);
         }
 
         let mut pen = line.indent;
