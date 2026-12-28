@@ -6,7 +6,8 @@ use crate::css::types::LineBreak;
 use crate::font::Fonts;
 use crate::settings::{ChineseProhibition, ChinesePunctuation, ChineseSettings, MixedSpacing};
 use crate::shape::{Glyph, Stretch, is_mark};
-use crate::style::{Orientation, Style};
+use crate::style::Orientation;
+use crate::tree::{Ruby, Span};
 use unicode_script::{Script, UnicodeScript};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -101,32 +102,71 @@ pub(super) fn rotates(ch: char) -> bool {
 impl ChinesePunctuation {
     pub(crate) fn combined_marks(
         self,
-        first: char,
-        following: &str,
-        style: &Style,
+        text: &str,
+        start: u32,
+        spans: &[Span],
+        rubies: &[Ruby],
         vertical: bool,
         covers: impl Fn(char) -> bool,
-    ) -> Option<(usize, u8)> {
+    ) -> Option<(u32, u8)> {
+        let span = &spans[0];
+        let style = &span.style;
+        let mut chars = text[start as usize..].chars();
+        let first = chars.next()?;
         if !matches!(first, '！' | '？')
             || vertical && style.orientation == Orientation::Sideways
             || !vertical && centered(self, style.locale.as_deref())
         {
             return None;
         }
-        let mut chars = following.chars();
         let second = chars.next()?;
         if !matches!(second, '！' | '？') || !covers(second) {
             return None;
         }
         let third = chars.next();
+        if third.is_some_and(is_mark) {
+            return None;
+        }
+        let fits = |end| {
+            let i = rubies.partition_point(|ruby| ruby.base.end <= start);
+            if rubies.get(i).is_some_and(|ruby| {
+                ruby.base.start < end && !(ruby.base.start <= start && end <= ruby.base.end)
+            }) {
+                return false;
+            }
+            if end <= span.text.end {
+                return true;
+            }
+            if span.trail != 0.0 || end > spans.last().unwrap().text.end {
+                return false;
+            }
+            spans[1..]
+                .iter()
+                .take_while(|next| next.text.start < end)
+                .all(|next| {
+                    next.lead == 0.0
+                        && next.trail == 0.0
+                        && next.tcy == 0
+                        && next.atom == 0
+                        && next.shift == span.shift
+                        && next.relative_offset == span.relative_offset
+                        && next.decoration == span.decoration
+                        && next.style.background == style.background
+                        && next.style.inherited() == style.inherited()
+                })
+        };
+        let end = start + (first.len_utf8() + second.len_utf8()) as u32;
         if !vertical
             && second == first
             && third == Some(first)
             && !chars.next().is_some_and(is_mark)
         {
-            return Some((3, 2));
+            let triple = end + first.len_utf8() as u32;
+            if fits(triple) {
+                return Some((triple, 2));
+            }
         }
-        (!third.is_some_and(is_mark)).then_some((2, 1))
+        fits(end).then_some((end, 1))
     }
 
     pub(crate) fn position_glyph(

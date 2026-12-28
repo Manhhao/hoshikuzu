@@ -2033,6 +2033,8 @@ impl Shaper {
             _ => FxHashMap::default(),
         };
         let mut runs: Vec<Run> = Vec::with_capacity(spans.len());
+        let mut combined_end = 0;
+        let punctuation = self.composition.and_then(composition::Mode::punctuation);
         for (index, span) in spans.iter().enumerate() {
             let stack = self.fonts.stack_for(&span.style);
             let tcy =
@@ -2040,10 +2042,11 @@ impl Shaper {
             let slice = &text[span.text.start as usize..span.text.end as usize];
             let first = slice.chars().next().unwrap();
 
-            let punctuation = self.composition.and_then(composition::Mode::punctuation);
-            let mut chars = slice.char_indices();
-            while let Some((k, ch)) = chars.next() {
+            for (k, ch) in slice.char_indices() {
                 let start = span.text.start + k as u32;
+                if start < combined_end {
+                    continue;
+                }
                 let mut end = start + ch.len_utf8() as u32;
                 let is_emoji = slice[k + ch.len_utf8()..].starts_with('\u{fe0f}');
                 let replacement = forms.get(&start);
@@ -2073,15 +2076,18 @@ impl Shaper {
                     RunKind::Atom
                 } else if tcy {
                     RunKind::Combined
-                } else if base_rubies.is_some()
-                    && let Some((count, cells)) = punctuation.and_then(|p| {
-                        p.combined_marks(ch, chars.as_str(), &span.style, self.vertical, |c| {
-                            self.fonts.covers(face, c)
-                        })
-                    })
+                } else if let (Some(punctuation), Some(rubies)) = (punctuation, base_rubies)
+                    && let Some((stop, cells)) = punctuation.combined_marks(
+                        text,
+                        start,
+                        &spans[index..],
+                        rubies,
+                        self.vertical,
+                        |c| self.fonts.covers(face, c),
+                    )
                 {
-                    let (k, last) = chars.nth(count - 2).unwrap();
-                    end = span.text.start + (k + last.len_utf8()) as u32;
+                    end = stop;
+                    combined_end = stop;
                     RunKind::Punctuation(cells)
                 } else if level % 2 == 1 {
                     RunKind::RightToLeft
