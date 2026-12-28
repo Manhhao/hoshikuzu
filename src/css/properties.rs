@@ -1244,12 +1244,13 @@ pub fn parse_values<'i>(
     context: &Context,
 ) -> Result<Vec<Value>, Error> {
     let values = match Property::from_name(name).or_else(|| alias(name)) {
-        Some(Property::TextCombineUpright) => {
-            let value = parse_text_combine(input, context)?;
-            if value == TextCombineUpright::Lines && !name.eq_ignore_ascii_case("text-combine") {
-                return Err(invalid());
-            }
-            vec![Value::TextCombineUpright(value)]
+        Some(Property::TextCombineUpright)
+            if name.eq_ignore_ascii_case("text-combine")
+                && input
+                    .try_parse(|p| p.expect_ident_matching("lines"))
+                    .is_ok() =>
+        {
+            vec![Value::TextCombineUpright(TextCombineUpright::Lines)]
         }
         Some(property) => vec![property.parse(input, context)?],
         None => parse_shorthand(name, input, context)?,

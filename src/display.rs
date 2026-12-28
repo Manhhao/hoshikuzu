@@ -181,7 +181,9 @@ fn slice(
         }
 
         for inline_box in &source.boxes {
-            add_inline_box(&mut list, line, paragraph, inline_box, origin, &pens);
+            for run in line.pen_runs(paragraph, &pens) {
+                add_inline_box(&mut list, line, paragraph, inline_box, origin, run);
+            }
         }
     };
 
@@ -545,17 +547,29 @@ fn add_inline_box(
         (3, 1, 0, 2)
     };
     let edge = |side: usize| style.padding[side].resolve(0.0) + style.border(side);
-    let half = style.font_size / 2.0;
+    let unit = &paragraph.units[first];
+    let subline = line.subline(&unit.text);
+    let size = if subline.is_some() {
+        unit.size
+    } else {
+        style.font_size
+    };
+    let half = size / 2.0;
     let (low, high) = if line.vertical {
         (-half - edge(block_end), half + edge(block_start))
     } else {
         (
-            -style.font_size * 0.12 - edge(block_end),
-            style.font_size * 0.88 + edge(block_start),
+            -size * 0.12 - edge(block_end),
+            size * 0.88 + edge(block_start),
         )
     };
-    let shift =
-        inline_box.shift + inline_box.relative_offset.1 + line.aligned_shift(&inline_box.text);
+    let shift = inline_box.shift
+        + inline_box.relative_offset.1
+        + line.aligned_shift(if subline.is_some() {
+            &unit.text
+        } else {
+            &inline_box.text
+        });
     let (low, high) = (low + shift, high + shift);
 
     if style.background != [0; 4] {

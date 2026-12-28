@@ -10,12 +10,16 @@ use crate::shape::ShapedParagraph;
 use crate::tree::{Paragraph, Span};
 
 fn is_note(source: &Paragraph, span: &Span) -> bool {
-    span.style.is_warichu
-        && span.atom == 0
-        && !source
-            .rubies
-            .iter()
-            .any(|ruby| ruby.base.start < span.text.end && span.text.start < ruby.base.end)
+    if !span.style.is_warichu || span.atom != 0 {
+        return false;
+    }
+    let k = source
+        .rubies
+        .partition_point(|ruby| ruby.base.end <= span.text.start);
+    source
+        .rubies
+        .get(k)
+        .is_none_or(|ruby| ruby.base.start >= span.text.end)
 }
 
 // §3.4.2
@@ -51,9 +55,14 @@ pub(super) fn prepare(
     indent: f32,
 ) -> Vec<Fragment> {
     let mut notes = Vec::new();
-    if !source.spans.iter().any(|span| is_note(source, span)) {
+    if !source.spans.iter().any(|span| span.style.is_warichu) {
         return notes;
     }
+    let in_note: Vec<_> = source
+        .spans
+        .iter()
+        .map(|span| is_note(source, span))
+        .collect();
     let mut original = std::mem::take(items);
     items.reserve(original.len());
     let mut scratch = Scratch::default();
@@ -61,8 +70,7 @@ pub(super) fn prepare(
     let mut i = 0;
     while i < original.len() {
         let unit = &paragraph.units[i];
-        let span = &source.spans[unit.span as usize];
-        if unit.is_hard_break || !is_note(source, span) {
+        if unit.is_hard_break || !in_note[unit.span as usize] {
             items.push(original[i].clone());
             i += 1;
             continue;
@@ -70,7 +78,7 @@ pub(super) fn prepare(
         let end = (i + 1..original.len())
             .find(|&k| {
                 let next = &paragraph.units[k];
-                next.is_hard_break || !is_note(source, &source.spans[next.span as usize])
+                next.is_hard_break || !in_note[next.span as usize]
             })
             .unwrap_or(original.len());
         let mut close = 0.0;
@@ -171,12 +179,16 @@ impl ParagraphComposer<'_> {
     }
 
     // §3.4.2
-    fn balance(&self, start: usize, end: usize) -> usize {
+    fn balance(&self, start: usize, end: usize, room: f32) -> usize {
+        let width = |range: Range<usize>| {
+            let (natural, minimum) = self.measure(&range, true);
+            natural.min(room).max(minimum)
+        };
         let (mut low, mut high) = (start + 1, end);
         while low < high {
             let mid = (low + high) / 2;
-            let a = self.measure(&(start..mid), true).0;
-            let b = self.measure(&(mid..end), true).0;
+            let a = width(start..mid);
+            let b = width(mid..end);
             if a + EPS < b {
                 low = mid + 1;
             } else {
@@ -202,22 +214,27 @@ impl ParagraphComposer<'_> {
         let mut end = self.note_end(mid, room);
         let n = self.items.len();
         if end == n {
-            let split = self.balance(start, end);
-            if self.measure(&(start..split), true).1 + close <= room + EPS {
-                let mut rows = vec![self.note_row(start..split, room - close, false, scratch)];
-                if split < end {
-                    rows.push(self.note_row(split..end, room - close, false, scratch));
+            let available = room - close;
+            let split = self.balance(start, end, available);
+            let first = self.note_row(start..split, available, false, scratch);
+            if first.width <= available + EPS {
+                if split == end {
+                    return vec![first];
                 }
-                return rows;
+                let second = self.note_row(split..end, available, false, scratch);
+                if second.width <= first.width + EPS {
+                    return vec![first, second];
+                }
             }
-            end = (start + 1..end)
+            let mut breaks = (start + 1..end)
                 .rev()
-                .find(|&k| self.breakable_after(k - 1))
-                .unwrap_or(start);
+                .filter(|&k| self.breakable_after(k - 1));
+            let last = breaks.next().unwrap_or(start);
+            end = breaks.next().filter(|&k| k > start + 1).unwrap_or(last);
             if end <= start + 1 {
                 return Vec::new();
             }
-            mid = self.balance(start, end).min(mid);
+            mid = self.balance(start, end, room).min(mid);
         }
         if mid >= end {
             return Vec::new();
@@ -250,8 +267,12 @@ pub(super) fn restore(
                     line.advances.push(advance);
                     continue;
                 };
-                let first = &paragraph.units[note.rows[0].units.start];
-                let size = first.size;
+                let size = note
+                    .rows
+                    .iter()
+                    .flat_map(|row| &paragraph.units[row.units.clone()])
+                    .map(|unit| unit.size)
+                    .fold(0.0, f32::max);
                 let center = if vertical { 0.0 } else { 0.38 * size };
                 let mut shift = center + (note.rows.len() - 1) as f32 * size / 2.0;
                 for row in note.rows {

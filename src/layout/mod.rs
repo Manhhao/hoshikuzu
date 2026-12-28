@@ -42,12 +42,24 @@ pub struct Line {
 }
 
 impl Line {
-    fn subline(&self, text: &Range<u32>) -> Option<&(Range<u32>, f32)> {
-        self.composed
-            .as_ref()?
-            .sublines
-            .iter()
-            .find(|(range, _)| range.start <= text.start && text.end <= range.end)
+    pub(crate) fn subline(&self, text: &Range<u32>) -> Option<&(Range<u32>, f32)> {
+        let rows = &self.composed.as_ref()?.sublines;
+        let i = rows.partition_point(|(range, _)| range.end <= text.start);
+        rows.get(i)
+            .filter(|(range, _)| range.start <= text.start && text.end <= range.end)
+    }
+
+    pub(crate) fn pen_runs<'a>(
+        &'a self,
+        paragraph: &'a ShapedParagraph,
+        pens: &'a [(usize, f32, f32)],
+    ) -> impl Iterator<Item = &'a [(usize, f32, f32)]> {
+        let split = self
+            .composed
+            .as_ref()
+            .is_some_and(|line| !line.sublines.is_empty());
+        let subline = |k: usize| self.subline(&paragraph.units[k].text);
+        pens.chunk_by(move |a, b| !split || subline(a.0) == subline(b.0))
     }
 
     pub fn aligned_shift(&self, text: &Range<u32>) -> f32 {
@@ -801,6 +813,13 @@ pub fn for_each_pen(
         pens.push((k, pen, advance))
     });
 
+    for run in line.pen_runs(paragraph, &pens) {
+        let units = &paragraph.units[run[0].0..=run[run.len() - 1].0];
+        visual_pens(units, run, &mut each);
+    }
+}
+
+fn visual_pens(units: &[Unit], pens: &[(usize, f32, f32)], mut each: impl FnMut(usize, f32, f32)) {
     let widths: Vec<f32> = (0..pens.len())
         .map(|n| match pens.get(n + 1) {
             Some(&(_, next, _)) => next - pens[n].1,

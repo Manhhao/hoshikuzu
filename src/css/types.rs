@@ -968,7 +968,10 @@ pub fn parse_text_combine<'i>(
     context: &Context,
 ) -> Result<TextCombineUpright, Error> {
     if let Ok(combine) = input.try_parse(|input| TextCombineUpright::parse(input, context)) {
-        return Ok(combine);
+        return match combine {
+            TextCombineUpright::Lines => Err(invalid()),
+            _ => Ok(combine),
+        };
     }
     input.expect_ident_matching("horizontal")?;
     Ok(TextCombineUpright::All)
