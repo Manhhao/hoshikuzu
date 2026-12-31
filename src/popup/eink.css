@@ -16,6 +16,10 @@ hr {
     box-shadow: none;
 }
 
+.glossary-group + .glossary-group {
+    margin-top: 0;
+}
+
 .glossary-content {
     padding: 0;
 }
