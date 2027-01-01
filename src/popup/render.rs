@@ -1368,11 +1368,7 @@ fn nested_contours(path: &BezPath) -> BezPath {
         .collect();
     let encloses = |(outer, outer_area): (kurbo::Rect, f64),
                     (inner, inner_area): (kurbo::Rect, f64)| {
-        outer_area > inner_area
-            && outer.x0 <= inner.x0
-            && outer.y0 <= inner.y0
-            && outer.x1 >= inner.x1
-            && outer.y1 >= inner.y1
+        outer_area > inner_area && outer.inflate(1e-3, 1e-3).contains_rect(inner)
     };
     let mut nested = BezPath::new();
     for (index, contour) in contours.iter().enumerate() {
