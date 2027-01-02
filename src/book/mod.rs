@@ -6,6 +6,7 @@ pub mod epub;
 mod fonts;
 pub mod image_size;
 pub mod reader;
+pub mod ruby;
 pub mod search;
 
 use std::fs::File;

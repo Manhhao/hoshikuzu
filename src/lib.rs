@@ -9,6 +9,7 @@ pub mod css;
 #[cfg_attr(not(all(feature = "books", feature = "popup")), allow(dead_code))]
 #[allow(clippy::enum_variant_names)]
 mod css;
+pub mod decoration;
 pub mod display;
 pub mod font;
 pub mod geom;
