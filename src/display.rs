@@ -3,8 +3,8 @@ use std::ops::Range;
 use rustc_hash::FxHashSet;
 
 use crate::font::FaceId;
-use crate::layout::{Layout, Line, for_each_pen, glyph_shift};
-use crate::settings::{FuriganaMode, Settings};
+use crate::layout::{Layout, Line, composition, for_each_pen, glyph_shift};
+use crate::settings::{Composer, FuriganaMode, Settings};
 use crate::shape::{Role, ShapedParagraph, Unit};
 use crate::style::{LINE_THROUGH, OVERLINE, READER_TEXT, UNDERLINE};
 use crate::tree::{InlineBox, Span, Tree};
@@ -155,6 +155,9 @@ fn slice(
         let mut kerning = 0.0;
         for (n, &(k, pen, advance)) in pens.iter().enumerate() {
             let unit = &paragraph.units[k];
+            if unit.is_soft_hyphen && advance == 0.0 {
+                continue;
+            }
             if let Some(&(previous, _, _)) = n.checked_sub(1).and_then(|m| pens.get(m)) {
                 let before = &paragraph.units[previous];
                 kerning = match before.span == unit.span {
@@ -170,13 +173,21 @@ fn slice(
                 list.reading_bars.push((unit.text.clone(), bar));
             }
 
+            let span = &source.spans[unit.span as usize];
+            let underline =
+                if settings.composer == Composer::Clreq && span.decoration & UNDERLINE != 0 {
+                    composition::underline(source, &paragraph.units, &pens, n)
+                } else {
+                    Some((pen, advance))
+                };
             add_decorations(
                 &mut list,
                 line,
                 unit,
-                &source.spans[unit.span as usize],
+                span,
                 origin,
                 (pen, advance),
+                underline,
             );
         }
 
@@ -444,6 +455,18 @@ fn add_unit_glyphs(
     }
 
     let (start, end, edge, size) = reading?;
+    if let Some(bar) = paragraph.annotations.bar(unit) {
+        let along = pen + unit.outer_edges.0;
+        let across = line.aligned_shift(&unit.text);
+        return Some(RectItem {
+            x: x + bar.x + if line.vertical { across } else { along },
+            y: y + bar.y + if line.vertical { along } else { -across },
+            width: bar.width,
+            height: bar.height,
+            color: BAR_COLOR,
+            shape: Shape::Rect,
+        });
+    }
     let (center, width) = ((base_edge + edge) / 2.0, size * 0.14);
 
     Some(if line.vertical {
@@ -473,35 +496,28 @@ fn add_decorations(
     unit: &Unit,
     span: &Span,
     origin: (f32, f32),
-    (pen, advance): (f32, f32),
+    extent: (f32, f32),
+    underline: Option<(f32, f32)>,
 ) {
     if span.decoration == 0 || unit.is_hard_break || unit.atom != 0 {
         return;
     }
 
-    let thickness = (unit.size / 16.0).max(1.0);
-    let underline_thickness = span.decoration_thickness.unwrap_or(thickness);
-    let half = unit.size / 2.0;
-    let (under, over, through) = if line.vertical {
-        (
-            -half - span.underline_offset.unwrap_or(0.0) - underline_thickness,
-            half,
-            -thickness / 2.0,
-        )
+    let (thickness, underline_thickness, depth) = span.decoration_metrics(unit.size, line.vertical);
+    let (over, through) = if line.vertical {
+        (unit.size / 2.0, -thickness / 2.0)
     } else {
-        (
-            -span.underline_offset.unwrap_or(unit.size * 0.1) - underline_thickness,
-            unit.size * 0.88,
-            unit.size * 0.3,
-        )
+        (unit.size * 0.88, unit.size * 0.3)
     };
 
-    for (bit, low, thickness) in [
-        (UNDERLINE, under, underline_thickness),
-        (OVERLINE, over, thickness),
-        (LINE_THROUGH, through, thickness),
+    for (bit, low, thickness, range) in [
+        (UNDERLINE, -depth, underline_thickness, underline),
+        (OVERLINE, over, thickness, Some(extent)),
+        (LINE_THROUGH, through, thickness, Some(extent)),
     ] {
-        if span.decoration & bit != 0 {
+        if span.decoration & bit != 0
+            && let Some((pen, advance)) = range
+        {
             let low = low + span.shift + span.relative_offset.1 + line.aligned_shift(&unit.text);
             list.rects.push(rect_on_line(
                 line,
@@ -679,7 +695,7 @@ pub fn apply_furigana(
                         && if vertical_writing {
                             bar.x == rect.x
                         } else {
-                            bar.y == rect.y
+                            bar.y == rect.y && bar.width >= bar.height && rect.width >= rect.height
                         }
                 }) {
                     Some((_, bar)) => {

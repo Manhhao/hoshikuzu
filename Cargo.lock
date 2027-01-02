@@ -435,6 +435,7 @@ dependencies = [
  "unicode-bidi",
  "unicode-linebreak",
  "unicode-properties",
+ "unicode-script",
  "unicode-segmentation",
  "unicode-width",
  "url",

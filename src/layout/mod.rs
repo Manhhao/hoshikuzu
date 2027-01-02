@@ -1,3 +1,4 @@
+pub(crate) mod composition;
 #[cfg(feature = "tools")]
 pub mod jlreq;
 #[cfg(not(feature = "tools"))]
@@ -401,6 +402,7 @@ struct FormattingContext {
     boxes: Vec<PlacedBox>,
     unplaced: Vec<usize>,
     pieces: Vec<Piece>,
+    line_keeps: Vec<usize>,
     cursor: f32,
     positive_margin: f32,
     negative_margin: f32,
@@ -419,6 +421,7 @@ impl FormattingContext {
             boxes: Vec::new(),
             unplaced: Vec::new(),
             pieces: Vec::new(),
+            line_keeps: Vec::new(),
             cursor: 0.0,
             positive_margin: 0.0,
             negative_margin: 0.0,
@@ -558,13 +561,19 @@ impl FormattingContext {
         }
         let is_blank = self.pieces[first..].iter().all(|piece| piece.is_blank);
         self.pieces.truncate(first);
+        self.line_keeps
+            .truncate(self.line_keeps.partition_point(|&k| k < first));
 
         let overflow = (piece.overflow - (piece.start - start)).max(0.0);
         self.pieces.push(Piece {
             start,
             end: self.cursor,
             starts_page: piece.starts_page,
-            keeps_with_next: piece.keeps_with_next,
+            keeps_with_next: if self.pitch.is_some() {
+                piece.keeps_with_next
+            } else {
+                last.keeps_with_next
+            },
             is_blank,
             overflow,
             room: last.room + self.cursor - last.end,
@@ -1015,6 +1024,15 @@ fn find_image(node: &BlockBox, tree: &Tree) -> Option<(Arc<Style>, u32, u32)> {
 }
 
 impl LayoutPass<'_> {
+    fn block_break(&self, context: &mut FormattingContext, forced: bool, avoid: bool) {
+        context.starts_page |= forced;
+        if self.shaper.composition.is_some()
+            && let Some(previous) = context.pieces.last_mut()
+        {
+            previous.keeps_with_next = !context.starts_page && (previous.keeps_with_next || avoid);
+        }
+    }
+
     fn lay_out_block(
         &mut self,
         context: &mut FormattingContext,
@@ -1025,7 +1043,7 @@ impl LayoutPass<'_> {
     ) {
         let style = &*node.style;
         let axes = axes(context.vertical);
-        context.starts_page |= style.break_before;
+        self.block_break(context, style.break_before, style.avoid_break_before);
 
         if let BoxKind::Image(index) = node.kind {
             return self.lay_out_image(context, node, index, area);
@@ -1146,7 +1164,7 @@ impl LayoutPass<'_> {
             context.extend_pieces(open_block.pieces, block_start, shift);
         }
 
-        context.starts_page |= style.break_after;
+        self.block_break(context, style.break_after, style.avoid_break_after);
         context.collapse_margin(margin[axes.block_end].unwrap_or(0.0));
     }
 
@@ -1574,7 +1592,7 @@ impl LayoutPass<'_> {
                 + margin(axes.inline_end).unwrap_or(0.0),
         );
         context.cursor += extent;
-        context.starts_page |= style.break_after;
+        self.block_break(context, style.break_after, style.avoid_break_after);
         context.collapse_margin(margin(axes.block_end).unwrap_or(0.0));
     }
 
@@ -1635,7 +1653,7 @@ impl LayoutPass<'_> {
                 + margin(axes.inline_end).unwrap_or(0.0),
         );
         context.cursor += laid_box.inline_size;
-        context.starts_page |= style.break_after;
+        self.block_break(context, style.break_after, style.avoid_break_after);
         context.collapse_margin(margin(axes.block_end).unwrap_or(0.0));
     }
 
@@ -1858,6 +1876,7 @@ impl LayoutPass<'_> {
                 .fold(0.0, f32::max)
         });
 
+        let line_count = lines.len();
         for (n, (range, is_last, composed)) in lines.into_iter().enumerate() {
             context.has_wrapped |= !is_last && !units[range.end - 1].is_hard_break;
 
@@ -1868,10 +1887,14 @@ impl LayoutPass<'_> {
                 &paragraph,
                 &atoms,
                 line_units,
-                composed.is_some(),
                 n == 0 && inset.before == 0.0,
             );
-            let align = line_align(block, is_last);
+            let align = match &composed {
+                Some(line) if !settings.is_jlreq() => {
+                    composition::line_align(block, line, settings.expand_lines)
+                }
+                _ => line_align(block, is_last),
+            };
             let (inline_start, expansion, extent) = match (&composed, widest) {
                 (Some(composed), Some(widest)) => {
                     let width = composed.indent + composed.width;
@@ -1887,7 +1910,22 @@ impl LayoutPass<'_> {
                     (inline_start, 0.0, inline_start + width)
                 }
                 (Some(composed), None) => {
-                    composed_start(composed, align, area, grid, settings.snap_line_length)
+                    let area = if settings.is_jlreq() {
+                        area
+                    } else {
+                        Area {
+                            inline_start: area.inline_start + inset.start,
+                            inline_size: composed.length,
+                            ..area
+                        }
+                    };
+                    composed_start(
+                        composed,
+                        align,
+                        area,
+                        grid,
+                        settings.is_jlreq() && settings.snap_line_length,
+                    )
                 }
                 (None, widest) => {
                     let area = Area {
@@ -1910,9 +1948,10 @@ impl LayoutPass<'_> {
                     )
                 }
             };
-            let overflow = match &composed {
-                Some(_) => ruby_overflow(&paragraph, faces, line_units, vertical, over),
-                None => 0.0,
+            let overflow = if settings.is_jlreq() {
+                ruby_overflow(&paragraph, faces, line_units, vertical, over)
+            } else {
+                0.0
             };
 
             context.commit_margin();
@@ -1930,12 +1969,13 @@ impl LayoutPass<'_> {
                 (inline_start, baseline)
             };
             let aligned_shifts = metrics.aligned_shifts(&inks, line_units, over, under);
-            let (rubies_after_ink, rubies_before_ink) = match &composed {
-                Some(_) => (Vec::new(), Vec::new()),
-                None => (
+            let (rubies_after_ink, rubies_before_ink) = if settings.is_jlreq() {
+                (Vec::new(), Vec::new())
+            } else {
+                (
                     metrics.rubies_after_ink(&paragraph, &atoms, range.clone(), over),
                     metrics.rubies_before_ink(&paragraph, &atoms, range.clone(), over),
-                ),
+                )
             };
             let units = range.start as u32..range.end as u32;
             let line = Line {
@@ -1972,6 +2012,12 @@ impl LayoutPass<'_> {
             context.place_marker(area.inline_start, baseline);
             context.push_piece(context.cursor, context.cursor + over + under);
 
+            if self.shaper.composition.is_some()
+                && n + 1 < line_count
+                && (n + 1 < block.orphans || line_count - n - 1 < block.widows)
+            {
+                context.line_keeps.push(context.pieces.len() - 1);
+            }
             let piece = context.pieces.last_mut().unwrap();
             piece.is_blank = is_blank;
             (piece.overflow, piece.room) = (overflow, piece.end - atoms_end);
@@ -2086,6 +2132,23 @@ impl LayoutPass<'_> {
                     .into_iter()
                     .map(|line| (line.units.clone(), line.is_last, Some(line))),
             );
+        } else if let Some(mode) = self.shaper.composition {
+            let composer = composition::ParagraphComposer {
+                text: &self.tree.text,
+                source,
+                units: &paragraph.units,
+                annotations: &paragraph.annotations,
+                block,
+                settings,
+                vertical,
+                hanging_room: self.hanging_room,
+            };
+            lines.extend(
+                composer
+                    .compose(mode, area.inline_size, insets)
+                    .into_iter()
+                    .map(|line| (line.units.clone(), line.is_last, Some(line))),
+            );
         } else {
             let mut plain = Vec::new();
             let break_word = block.break_word && block.word_break != WordBreak::BreakAll;
@@ -2133,6 +2196,7 @@ struct LineMetrics<'a> {
     paragraph: &'a Paragraph,
     vertical: bool,
     is_jlreq: bool,
+    honor_annotation_position: bool,
     contains_glyphs: bool,
     primary_faces: Vec<FaceId>,
     edge_aligned: Vec<EdgeAligned>,
@@ -2227,6 +2291,7 @@ impl<'a> LineMetrics<'a> {
             paragraph,
             vertical,
             is_jlreq,
+            honor_annotation_position: composition::Mode::for_settings(settings).is_some(),
             contains_glyphs,
             primary_faces,
             edge_aligned,
@@ -2290,7 +2355,6 @@ impl<'a> LineMetrics<'a> {
         paragraph: &ShapedParagraph,
         atoms: &[Option<LaidBox>],
         line: &[Unit],
-        is_composed: bool,
         is_first_line: bool,
     ) -> (f32, f32, Vec<(f32, f32)>) {
         let vertical = self.vertical;
@@ -2354,7 +2418,7 @@ impl<'a> LineMetrics<'a> {
                     inks[k].0.max(unit.ink.0 + span.shift),
                     inks[k].1.max(unit.ink.1 - span.shift),
                 );
-            } else if !is_composed
+            } else if !self.is_jlreq
                 && (self.contains_glyphs
                     || !matches!(
                         span.style.vertical_align,
@@ -2364,11 +2428,11 @@ impl<'a> LineMetrics<'a> {
                 (over, under) = self.glyph_extent(unit, face, over, under);
             }
 
-            if is_composed {
+            if self.is_jlreq {
                 continue;
             }
 
-            if !unit.annotation_glyphs.is_empty() {
+            if !unit.annotation_glyphs.is_empty() && !paragraph.annotations.has_column(unit) {
                 let (above, below) =
                     self.annotation_extent(faces, paragraph, unit, face, is_first_line);
                 over = over.max(above + span.shift);
@@ -2398,6 +2462,7 @@ impl<'a> LineMetrics<'a> {
             under += top - height;
         }
 
+        let (over, under) = paragraph.annotations.line_extent(over, under);
         (over, under, inks)
     }
 
@@ -2541,14 +2606,22 @@ impl<'a> LineMetrics<'a> {
         } else {
             (ascent + half_leading, base - ascent + half_leading)
         };
-        let is_under = !vertical
-            && !self.is_jlreq
-            && is_ruby
-            && self.paragraph.rubies.iter().any(|ruby| {
-                ruby.base.start == unit.text.start
-                    && ruby.style.ruby_position == RubyPosition::Under
-            });
-        let (near, far) = if is_under {
+        let is_under = if is_ruby {
+            !self.is_jlreq
+                && (!vertical || self.honor_annotation_position)
+                && self.paragraph.rubies.iter().any(|ruby| {
+                    ruby.base.start == unit.text.start
+                        && ruby.position(self.honor_annotation_position) == RubyPosition::Under
+                })
+        } else {
+            self.honor_annotation_position && style.emphasis_position.after(vertical)
+        };
+        let (near, far) = if is_under && !is_ruby {
+            (
+                span.emphasis_edge(size, vertical, base - ascent),
+                base_below,
+            )
+        } else if is_under {
             (base - ascent, base_below)
         } else {
             (ascent, base_above)
@@ -2922,6 +2995,7 @@ fn lay_out_area(
     };
 
     shaper.is_jlreq = settings.is_jlreq();
+    shaper.composition = composition::Mode::for_settings(settings);
     shaper.split_pairs = match settings.kinsoku {
         jlreq::Kinsoku::Newspaper | jlreq::Kinsoku::Loose if shaper.is_jlreq => {
             Some(settings.kinsoku)
@@ -3002,6 +3076,9 @@ fn lay_out_area(
     } else {
         0.0
     };
+    if engine.shaper.composition.is_some() && !settings.continuous_mode {
+        composition::keep_lines(&mut pieces, &context.line_keeps, fill);
+    }
     let mut pages = paginate(
         &pieces,
         settings,

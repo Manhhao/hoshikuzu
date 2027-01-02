@@ -1,4 +1,4 @@
-use crate::css::types::VerticalAlign;
+use crate::css::types::{RubyPosition, VerticalAlign};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -6,8 +6,8 @@ use rustc_hash::FxHashSet;
 
 use crate::stats::Unsupported;
 use crate::style::{
-    BoxDisplay, HEIGHT, Length, MAX_HEIGHT, MAX_WIDTH, MIN_HEIGHT, MIN_WIDTH, Marker, Style, WIDTH,
-    WhiteSpace,
+    BoxDisplay, HEIGHT, Length, MAX_HEIGHT, MAX_WIDTH, MIN_HEIGHT, MIN_WIDTH, Marker, Style,
+    UNDERLINE, WIDTH, WhiteSpace,
 };
 
 pub const OBJECT_REPLACEMENT: char = '\u{fffc}';
@@ -75,6 +75,27 @@ pub struct Span {
     pub trail: f32,
 }
 
+impl Span {
+    pub(crate) fn decoration_metrics(&self, size: f32, vertical: bool) -> (f32, f32, f32) {
+        let thickness = (size / 16.0).max(1.0);
+        let underline = self.decoration_thickness.unwrap_or(thickness);
+        let offset = if vertical {
+            size / 2.0 + self.underline_offset.unwrap_or(0.0)
+        } else {
+            self.underline_offset.unwrap_or(size * 0.1)
+        };
+        (thickness, underline, offset + underline)
+    }
+
+    pub(crate) fn emphasis_edge(&self, size: f32, vertical: bool, edge: f32) -> f32 {
+        if self.decoration & UNDERLINE != 0 {
+            edge.max(self.decoration_metrics(size, vertical).2)
+        } else {
+            edge
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ruby {
     pub base: Range<u32>,
@@ -86,6 +107,16 @@ pub struct Ruby {
     pub reading_style: Arc<Style>,
     pub outer_lead: f32,
     pub base_trail: f32,
+}
+
+impl Ruby {
+    pub(crate) fn position(&self, use_reading_style: bool) -> RubyPosition {
+        if use_reading_style {
+            self.reading_style.ruby_position
+        } else {
+            self.style.ruby_position
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -4,7 +4,7 @@ use crate::font::Fonts;
 use crate::geom::Rect;
 use crate::layout::{Layout, Line, for_each_pen, glyph_shift, metrics};
 use crate::settings::Settings;
-use crate::shape::{Role, ShapedParagraph};
+use crate::shape::{Role, ShapedParagraph, Stretch};
 use crate::tree::{OBJECT_REPLACEMENT, Paragraph, Tree};
 
 struct Cell {
@@ -327,7 +327,7 @@ impl Index {
             }
         }
 
-        if base_cells.len() < 2 {
+        if base_cells.len() < 2 || line.vertical && unit.stretch == Stretch::Skip {
             self.cells.push(Cell {
                 text: unit.text.clone(),
                 along: (start, end),

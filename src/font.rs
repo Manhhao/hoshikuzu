@@ -643,6 +643,10 @@ impl Fonts {
         Some(id)
     }
 
+    pub(crate) fn stack_for(&mut self, style: &crate::style::Style) -> u16 {
+        self.stack_id_arc(&style.family, style.weight)
+    }
+
     pub(crate) fn stack_id_arc(&mut self, family: &Arc<[Box<str>]>, weight: u16) -> u16 {
         for slot in &self.recent_stacks {
             if let Some((cached_family, cached_weight, stack)) = slot

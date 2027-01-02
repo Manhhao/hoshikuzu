@@ -52,12 +52,13 @@ keywords!(TableLayout { "auto" => Auto, "fixed" => Fixed });
 keywords!(TextAlign { "start" => Start, "end" => End, "left" => Left, "right" => Right, "center" => Center, "justify" => Justify, "match-parent" => MatchParent, "-moz-center-or-inherit" => CenterOrInherit });
 keywords!(TextAlignLast { "auto" => Auto, "start" => Start, "end" => End, "left" => Left, "right" => Right, "center" => Center, "justify" => Justify });
 keywords!(BreakInside { "auto" => Auto, "avoid" => Avoid, "avoid-page" => AvoidPage, "avoid-column" => AvoidColumn });
-keywords!(BreakAfter { "auto" => Auto, "avoid" => Avoid, "always" => Always, "page" => Page, "left" => Left, "right" => Right, "column" => Column, "recto" => Recto, "verso" => Verso });
+keywords!(BreakAfter { "auto" => Auto, "avoid" => Avoid, "avoid-page" => AvoidPage, "avoid-column" => AvoidColumn, "always" => Always, "page" => Page, "left" => Left, "right" => Right, "column" => Column, "recto" => Recto, "verso" => Verso });
 keywords!(TextTransform { "none" => None, "capitalize" => Capitalize, "uppercase" => Uppercase, "lowercase" => Lowercase, "full-width" => FullWidth, "full-size-kana" => FullSizeKana });
 keywords!(WhiteSpaceCollapse { "collapse" => Collapse, "preserve" => Preserve, "preserve-breaks" => PreserveBreaks, "preserve-spaces" => PreserveSpaces, "break-spaces" => BreakSpaces });
 keywords!(TextWrapMode { "wrap" => Wrap, "nowrap" => NoWrap });
 keywords!(WordBreak { "normal" => Normal, "break-all" => BreakAll, "keep-all" => KeepAll, "break-word" => BreakWord });
 keywords!(OverflowWrap { "normal" => Normal, "break-word" => BreakWord, "anywhere" => Anywhere });
+keywords!(Hyphens { "none" => None, "manual" => Manual, "auto" => Auto });
 keywords!(LineBreak { "auto" => Auto, "loose" => Loose, "normal" => Normal, "strict" => Strict, "anywhere" => Anywhere });
 keywords!(WritingMode { "horizontal-tb" => HorizontalTb, "vertical-rl" => VerticalRl, "vertical-lr" => VerticalLr, "sideways-rl" => SidewaysRl, "sideways-lr" => SidewaysLr });
 keywords!(TextOrientation { "mixed" => Mixed, "upright" => Upright, "sideways" => Sideways });
@@ -70,6 +71,16 @@ keywords!(TextDecorationStyle { "solid" => Solid, "double" => Double, "dotted" =
 keywords!(Direction { "ltr" => Ltr, "rtl" => Rtl });
 keywords!(BackgroundBox { "border-box" => BorderBox, "padding-box" => PaddingBox, "content-box" => ContentBox });
 keywords!(Repeat { "repeat" => Repeat, "no-repeat" => NoRepeat, "space" => Space, "round" => Round });
+
+impl BreakAfter {
+    pub fn avoids(self) -> bool {
+        matches!(self, Self::Avoid | Self::AvoidPage)
+    }
+
+    pub fn forces(self) -> bool {
+        !matches!(self, Self::Auto | Self::AvoidColumn) && !self.avoids()
+    }
+}
 
 fn is_ident<'i>(input: &mut Parser<'i>, name: &str) -> bool {
     input
@@ -131,6 +142,11 @@ pub fn parse_non_negative_number<'i>(
 
 pub fn parse_integer<'i>(input: &mut Parser<'i>, _: &Context) -> Result<i32, Error> {
     Ok(input.expect_integer()?)
+}
+
+pub fn parse_line_count<'i>(input: &mut Parser<'i>, _: &Context) -> Result<i32, Error> {
+    let count = input.expect_integer()?;
+    (count > 0).then_some(count).ok_or_else(invalid)
 }
 
 pub fn parse_opacity<'i>(input: &mut Parser<'i>, _: &Context) -> Result<f32, Error> {
@@ -1360,6 +1376,40 @@ pub fn parse_counters<'i>(
         return Err(invalid());
     }
     Ok(counters.into())
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct TextEmphasisPosition {
+    pub under: bool,
+    pub left: bool,
+}
+
+impl TextEmphasisPosition {
+    pub fn parse<'i>(input: &mut Parser<'i>, _: &Context) -> Result<Self, Error> {
+        let side = |input: &mut Parser<'i>| {
+            if is_ident(input, "left") {
+                Some(true)
+            } else if is_ident(input, "right") {
+                Some(false)
+            } else {
+                None
+            }
+        };
+        let first = side(input);
+        let under = if is_ident(input, "under") {
+            true
+        } else if is_ident(input, "over") {
+            false
+        } else {
+            return Err(invalid());
+        };
+        let left = first.or_else(|| side(input)).unwrap_or_default();
+        Ok(Self { under, left })
+    }
+
+    pub fn after(self, vertical: bool) -> bool {
+        if vertical { self.left } else { self.under }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]

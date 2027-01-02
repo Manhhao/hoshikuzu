@@ -48,6 +48,85 @@ pub struct Limits {
 pub enum Composer {
     Jlreq,
     WebKit,
+    Clreq,
+    Klreq,
+    English,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KoreanWrapping {
+    Auto,
+    Character,
+    Word,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct KoreanSettings {
+    pub wrapping: KoreanWrapping,
+    pub minimum_word_spacing: f32,
+    pub minimum_last_line: u8,
+    pub symbol_spacing: f32,
+}
+
+impl Default for KoreanSettings {
+    fn default() -> Self {
+        Self {
+            wrapping: KoreanWrapping::Auto,
+            minimum_word_spacing: 1.0,
+            minimum_last_line: 2,
+            symbol_spacing: 0.125,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChinesePunctuation {
+    Auto,
+    Offset,
+    Centered,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChineseProhibition {
+    Auto,
+    None,
+    Basic,
+    Gb,
+    Strict,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MixedSpacing {
+    Flexible,
+    Fixed,
+    None,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ZhuyinPosition {
+    Right,
+    Above,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ChineseSettings {
+    pub punctuation: ChinesePunctuation,
+    pub zhuyin: ZhuyinPosition,
+    pub prohibition: ChineseProhibition,
+    pub mixed_spacing: MixedSpacing,
+    pub avoid_orphan: bool,
+}
+
+impl Default for ChineseSettings {
+    fn default() -> Self {
+        Self {
+            punctuation: ChinesePunctuation::Auto,
+            zhuyin: ZhuyinPosition::Right,
+            prohibition: ChineseProhibition::Auto,
+            mixed_spacing: MixedSpacing::Flexible,
+            avoid_orphan: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -119,6 +198,8 @@ pub struct Settings {
     pub text_color: [u8; 4],
     pub user_css: String,
     pub composer: Composer,
+    pub chinese: ChineseSettings,
+    pub korean: KoreanSettings,
     pub kinsoku: Kinsoku,
     pub reduction: Reduction,
     pub line_end: LineEnd,
@@ -162,6 +243,8 @@ impl Default for Settings {
             text_color: [0, 0, 0, 255],
             user_css: String::new(),
             composer: Composer::Jlreq,
+            chinese: ChineseSettings::default(),
+            korean: KoreanSettings::default(),
             kinsoku: Kinsoku::Strict,
             reduction: Reduction::Jlreq,
             line_end: LineEnd::Standard,
@@ -373,8 +456,14 @@ impl Settings {
             },
         );
 
+        if self.composer == Composer::Clreq {
+            css += ":where(html) { text-emphasis-position: under right; }\n";
+            css += ":where(h1, h2, h3, h4, h5, h6) { break-inside: avoid; break-after: avoid; }\n";
+        } else if self.composer == Composer::Klreq {
+            css += ":where(sup, sub) { font-size: 65%; }\n";
+        }
         css += "body { box-sizing: border-box !important; ";
-        if !self.justify_text && !self.is_jlreq() {
+        if !self.justify_text && self.composer == Composer::WebKit {
             css += "text-align: start !important; line-break: strict !important; ";
         }
         css += &format!("padding: {y}px {x}px !important; ");

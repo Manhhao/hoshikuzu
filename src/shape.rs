@@ -11,7 +11,7 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::breakable_positions::{Boundary, breakable_positions};
 use crate::font::{FaceId, Fonts};
-use crate::layout::jlreq;
+use crate::layout::{composition, jlreq};
 use crate::platform::{FontShaping, TextRun};
 use crate::stats::{Stage, Stats};
 use crate::style::{Orientation, Style, WhiteSpace};
@@ -139,6 +139,7 @@ pub struct Unit {
     pub has_soft_wrap: bool,
     pub stretch: Stretch,
     pub is_hard_break: bool,
+    pub is_soft_hyphen: bool,
     pub atom: u32,
     pub atom_offset: f32,
     pub reach: f32,
@@ -239,6 +240,7 @@ pub struct ShapedParagraph {
     pub rubies: Vec<ShapedRuby>,
     pub reading_units: Vec<(Range<u32>, u32, f32)>,
     pub reading_atoms: Vec<(u32, u32, u32)>,
+    pub(crate) annotations: composition::Annotations,
     pub input: Input,
     shaped_runs: ParagraphRuns,
 }
@@ -322,6 +324,7 @@ pub struct Input {
     vertical: bool,
     allows_hanging: bool,
     is_jlreq: bool,
+    composition: Option<composition::Mode>,
     split_pairs: Option<jlreq::Kinsoku>,
     needs_ink: bool,
 }
@@ -354,16 +357,27 @@ enum RunKind {
     Horizontal,
     RightToLeft,
     Combined,
+    Punctuation(u8),
     Atom,
     Break,
 }
 
 struct Run {
     text: Range<u32>,
+    replacement: Option<char>,
     span: u32,
     face: FaceId,
     kind: RunKind,
     level: u8,
+}
+
+impl Run {
+    fn display_text<'a>(&self, text: &'a str, buffer: &'a mut [u8; 4]) -> &'a str {
+        match self.replacement {
+            Some(ch) => ch.encode_utf8(buffer),
+            None => &text[self.text.start as usize..self.text.end as usize],
+        }
+    }
 }
 
 #[derive(Default)]
@@ -587,7 +601,7 @@ fn is_upright(ch: char) -> bool {
     is_in_ranges(UPRIGHT, ch)
 }
 
-fn is_mark(ch: char) -> bool {
+pub(crate) fn is_mark(ch: char) -> bool {
     if ch < '\u{0300}'
         || ('\u{3000}'..='\u{3029}').contains(&ch)
         || ('\u{3041}'..='\u{3096}').contains(&ch)
@@ -627,6 +641,7 @@ pub struct Shaper {
     pub vertical: bool,
     pub allows_hanging: bool,
     pub is_jlreq: bool,
+    pub(crate) composition: Option<composition::Mode>,
     pub(crate) split_pairs: Option<jlreq::Kinsoku>,
     needs_ink: bool,
     pub atom_sizes: Vec<(f32, f32)>,
@@ -656,6 +671,7 @@ impl Shaper {
             vertical,
             allows_hanging,
             is_jlreq: false,
+            composition: None,
             split_pairs: None,
             needs_ink: false,
             atom_sizes: Vec::new(),
@@ -691,6 +707,7 @@ impl Shaper {
         input.vertical == self.vertical
             && input.allows_hanging == self.allows_hanging
             && input.is_jlreq == self.is_jlreq
+            && input.composition == self.composition
             && input.split_pairs == self.split_pairs
             && input.nowrap == nowrap(block)
             && input.needs_ink == needs_ink(self.is_jlreq, source, block)
@@ -737,6 +754,7 @@ impl Shaper {
             vertical: self.vertical,
             allows_hanging: self.allows_hanging,
             is_jlreq: self.is_jlreq,
+            composition: self.composition,
             split_pairs: self.split_pairs,
             needs_ink: needs_ink(self.is_jlreq, source, block),
         }
@@ -766,12 +784,14 @@ impl Shaper {
             ..ShapedParagraph::default()
         };
         self.push_units(&mut paragraph, &tree.text, &source.spans, Role::Base);
-        self.mark_breaks(
-            &tree.text[source.text.start as usize..source.text.end as usize],
-            source,
-            block,
-            &mut paragraph,
-        );
+        if self.composition.is_none() {
+            self.mark_breaks(
+                &tree.text[source.text.start as usize..source.text.end as usize],
+                source,
+                block,
+                &mut paragraph,
+            );
+        }
 
         let timer = Stats::start();
 
@@ -779,7 +799,9 @@ impl Shaper {
             trim_punctuation(&tree.text, source, &mut paragraph);
             self.attach_jlreq_rubies(tree, source, &mut paragraph);
         } else {
-            self.kern(&tree.text, &source.spans, &mut paragraph);
+            if self.composition.is_none() {
+                self.kern(&tree.text, &source.spans, &mut paragraph);
+            }
             self.attach_rubies(tree, source, &mut paragraph);
         }
 
@@ -907,7 +929,11 @@ impl Shaper {
                     Role::Base if !self.vertical => Levels::of(text, spans),
                     _ => Levels::default(),
                 };
-                (self.split_into_runs(text, spans, &levels), false)
+                let base_rubies = (role == Role::Base).then_some(paragraph.input.rubies.as_slice());
+                (
+                    self.split_into_runs(text, spans, &levels, base_rubies),
+                    false,
+                )
             }
         };
         if FontShaping::SHAPES_IN_BATCHES && !cached {
@@ -922,11 +948,10 @@ impl Shaper {
             let first_unit = paragraph.units.len();
 
             if !matches!(run.kind, RunKind::Break | RunKind::Atom) {
-                let run_text = &text[run.text.start as usize..run.text.end as usize];
                 self.shape_run(
                     &mut paragraph.glyphs,
                     run.face,
-                    run_text,
+                    run.display_text(text, &mut [0; 4]),
                     run.text.start,
                     size,
                     run.kind,
@@ -935,6 +960,39 @@ impl Shaper {
                     style.numeric,
                     style.locale.clone(),
                 );
+                if run.replacement.is_some() {
+                    for cluster in &mut self.clusters {
+                        cluster.text = run.text.clone();
+                    }
+                    for glyph in &mut paragraph.glyphs[first_glyph as usize..] {
+                        glyph.text = run.text.clone();
+                    }
+                } else if let Some(punctuation) =
+                    self.composition.and_then(composition::Mode::punctuation)
+                    && role == Role::Base
+                    && matches!(
+                        run.kind,
+                        RunKind::Horizontal | RunKind::Upright | RunKind::Sideways
+                    )
+                {
+                    for cluster in &mut self.clusters {
+                        if cluster.glyphs.len() != 1 {
+                            continue;
+                        }
+                        let glyph = &mut paragraph.glyphs[cluster.glyphs.start as usize];
+                        let before = glyph.block_offset;
+                        punctuation.position_glyph(
+                            &mut self.fonts,
+                            glyph,
+                            text,
+                            cluster.advance,
+                            self.vertical,
+                            style.locale.as_deref(),
+                        );
+                        cluster.ink.0 += glyph.block_offset - before;
+                        cluster.ink.1 -= glyph.block_offset - before;
+                    }
+                }
             }
 
             for glyph in &mut paragraph.glyphs[first_glyph as usize..] {
@@ -968,7 +1026,7 @@ impl Shaper {
                         )
                     });
                 }
-                RunKind::Combined => {
+                RunKind::Combined | RunKind::Punctuation(_) => {
                     let unit = self.combined_unit(paragraph, &run, span, first_glyph);
                     paragraph.units.push(unit);
                 }
@@ -1001,9 +1059,13 @@ impl Shaper {
         first_glyph: u32,
     ) -> Unit {
         let size = span.style.font_size;
+        let advance = match run.kind {
+            RunKind::Punctuation(cells) => cells as f32 * size,
+            _ => size,
+        };
         let metrics = &self.fonts.faces[run.face as usize];
         let width: f32 = self.clusters.iter().map(|cluster| cluster.advance).sum();
-        let x_scale = (size / width).min(1.0);
+        let x_scale = (advance / width).min(1.0);
         let mut pen = 0.0;
 
         for cluster in &self.clusters {
@@ -1017,12 +1079,18 @@ impl Shaper {
                     glyph.inline_offset =
                         (0.5 + (metrics.ascent + metrics.descent) / 2.0) * size - y;
                 } else {
-                    glyph.inline_offset = size / 2.0 + (x - width / 2.0) * x_scale;
+                    glyph.inline_offset = advance / 2.0 + (x - width / 2.0) * x_scale;
                 }
 
-                glyph.shaped_offset = glyph.inline_offset;
                 glyph.x_scale = x_scale;
-                glyph.text = run.text.clone();
+                if run.kind == RunKind::Combined {
+                    glyph.shaped_offset = glyph.inline_offset;
+                    glyph.text = run.text.clone();
+                } else if self.vertical {
+                    glyph.shaped_offset = glyph.inline_offset;
+                } else {
+                    glyph.shaped_offset *= x_scale;
+                }
             }
 
             pen += cluster.advance;
@@ -1048,7 +1116,7 @@ impl Shaper {
                 size,
                 run.text.clone(),
                 glyphs,
-                size + span.style.letter_spacing,
+                advance + span.style.letter_spacing,
                 Stretch::Skip,
             )
         }
@@ -1085,6 +1153,7 @@ impl Shaper {
             paragraph.units.push(Unit {
                 paint_kerning: cluster.kerning,
                 is_space: single && ch == ' ' && !keeps_spaces,
+                is_soft_hyphen: run.replacement.is_some() && ch == '\u{ad}',
                 can_hang: (self.allows_hanging && single && is_in_set(HANGING_PUNCTUATION, ch))
                     || (!self.is_jlreq && single && ch == ' ' && wraps_spaces),
                 ink: cluster.ink,
@@ -1184,8 +1253,9 @@ impl Shaper {
         span: &Span,
     ) {
         let style = &span.style;
-        let stack = self.fonts.stack_id_arc(&style.family, style.weight);
-        let (size, mark, color, shift) = (style.font_size, style.emphasis, style.color, span.shift);
+        let stack = self.fonts.stack_for(style);
+        let (size, mark, shift) = (style.font_size, style.emphasis, span.shift);
+        let color = style.resolve_color(style.emphasis_color);
 
         let at = paragraph.glyphs.len();
         let mut buffer = [0; 4];
@@ -1219,7 +1289,12 @@ impl Shaper {
         let template: Vec<Glyph> = paragraph.glyphs.drain(at..).collect();
         let metrics = &self.fonts.faces[face as usize];
 
-        let offset = if self.vertical {
+        let offset = if let Some(mode) = self.composition
+            && style.emphasis_position.after(self.vertical)
+            && let Some(glyph) = template.first()
+        {
+            mode.emphasis_after(&mut self.fonts, span, face, glyph, self.vertical)
+        } else if self.vertical {
             size * (1.0 + MARK_SIZE) / 2.0
         } else if self.is_jlreq {
             (1.0 + metrics.ideographic_bottom) * size
@@ -1253,7 +1328,7 @@ impl Shaper {
     }
 
     fn extent(&mut self, style: &Style, shift: f32) -> (f32, f32) {
-        let stack = self.fonts.stack_id_arc(&style.family, style.weight);
+        let stack = self.fonts.stack_for(style);
         let face = &self.fonts.faces[self.fonts.primary_face(stack) as usize];
         let ascent = face.ascent_px(style.font_size);
 
@@ -1307,10 +1382,26 @@ impl Shaper {
                 reading.units.clear();
                 reading.glyphs.clear();
                 self.push_units(&mut reading, &tree.readings, &ruby.reading, Role::Ruby);
-                mark_reading_breaks(&tree.readings, &ruby.reading, &mut reading);
-                self.kern(&tree.readings, &ruby.reading, &mut reading);
+                if self.composition.is_none() {
+                    mark_reading_breaks(&tree.readings, &ruby.reading, &mut reading);
+                    self.kern(&tree.readings, &ruby.reading, &mut reading);
+                }
 
-                let reading_length: f32 = reading.units.iter().map(|part| part.advance).sum();
+                let zhuyin = self.composition.and_then(|mode| {
+                    paragraph.annotations.prepare(
+                        mode,
+                        tree,
+                        ruby,
+                        &reading,
+                        paragraph.units.len(),
+                        self.vertical,
+                    )
+                });
+                let reading_length = if zhuyin.is_some() {
+                    unit.advance
+                } else {
+                    reading.units.iter().map(|part| part.advance).sum()
+                };
                 let reading_size = reading
                     .units
                     .iter()
@@ -1333,21 +1424,33 @@ impl Shaper {
                     unit.overhang = (reading_size / 2.0).min(expansion / 2.0);
                 }
 
-                let (reading_glyphs, reading_extent) = self.place_reading(
-                    paragraph,
-                    &reading,
-                    ruby,
-                    source,
-                    &unit,
-                    (advance, reading_length, reading_size),
-                );
+                let (reading_glyphs, reading_extent) = if let Some(zhuyin) = zhuyin {
+                    unit.annotation_size = zhuyin.height(unit.size);
+                    zhuyin.place(
+                        &mut self.fonts,
+                        paragraph,
+                        &reading,
+                        &tree.readings,
+                        ruby,
+                        &unit,
+                    )
+                } else {
+                    unit.annotation_size = reading_size;
+                    self.place_reading(
+                        paragraph,
+                        &reading,
+                        ruby,
+                        source,
+                        &unit,
+                        (advance, reading_length, reading_size),
+                    )
+                };
                 for k in unit.glyphs.clone().chain(reading_glyphs.clone()) {
                     paragraph.glyphs[k as usize].inline_offset += lead;
                 }
                 unit.atom_offset += lead;
 
                 unit.annotation_glyphs = reading_glyphs;
-                unit.annotation_size = reading_size;
                 unit.reading_extent = reading_extent;
                 unit.base_advance = unit.advance;
                 unit.advance = lead + advance + trail;
@@ -1431,11 +1534,17 @@ impl Shaper {
                     (extent.0.max(size + rise), extent.1.max(-rise))
                 });
 
+        let under = ruby.position(self.composition.is_some()) == RubyPosition::Under;
         let offset = if self.vertical {
-            (unit.size + reading_size) / 2.0
+            let distance = (unit.size + reading_size) / 2.0;
+            if under && self.composition.is_some() {
+                -distance
+            } else {
+                distance
+            }
         } else {
             let base_extent = self.extent(&source.spans[unit.span as usize].style, 0.0);
-            match ruby.style.ruby_position == RubyPosition::Under && !self.is_jlreq {
+            match under {
                 true => -(base_extent.1 + reading_extent.0),
                 false => base_extent.0 + reading_extent.1,
             }
@@ -1479,9 +1588,7 @@ impl Shaper {
         let size = self.atom_sizes[atom as usize - 1].1;
         match source.atoms[atom as usize - 1].style.vertical_align {
             VerticalAlign::Middle if !self.vertical && !self.is_jlreq => {
-                let stack = self
-                    .fonts
-                    .stack_id_arc(&span.style.family, span.style.weight);
+                let stack = self.fonts.stack_for(&span.style);
                 let face = &self.fonts.faces[self.fonts.primary_face(stack) as usize];
                 span.shift + (face.x_height * span.style.font_size - size) / 2.0
             }
@@ -1490,7 +1597,10 @@ impl Shaper {
     }
 
     fn paints_kerning(&self, kind: RunKind) -> bool {
-        FontShaping::PAINTS_KERNING && kind == RunKind::Horizontal && !self.is_jlreq
+        FontShaping::PAINTS_KERNING
+            && kind == RunKind::Horizontal
+            && !self.is_jlreq
+            && self.composition.is_none()
     }
 
     fn run_header(
@@ -1504,7 +1614,8 @@ impl Shaper {
     ) -> RunHeader {
         let without_kern = !self.paints_kerning(kind)
             && matches!(kind, RunKind::Horizontal | RunKind::Upright)
-            && !(self.is_jlreq && text.chars().next().is_some_and(is_western));
+            && !(self.is_jlreq && text.chars().next().is_some_and(is_western))
+            && !(self.composition.is_some() && kind == RunKind::Horizontal);
 
         (face, kind, without_kern, size.to_bits(), numeric, locale)
     }
@@ -1524,14 +1635,20 @@ impl Shaper {
                 false => Levels::of(&tree.text, &paragraph.spans),
                 true => Levels::default(),
             };
-            let runs = self.split_into_runs(&tree.text, &paragraph.spans, &levels);
+            let runs = self.split_into_runs(
+                &tree.text,
+                &paragraph.spans,
+                &levels,
+                Some(&paragraph.rubies),
+            );
             self.collect_keys(&tree.text, &runs, &paragraph.spans, &mut keys, &mut seen);
             if let Some(key) = split_key(&paragraph.spans, Role::Base) {
                 self.tree_splits.insert(key, (self.vertical, runs));
             }
 
             for ruby in &paragraph.rubies {
-                let runs = self.split_into_runs(&tree.readings, &ruby.reading, &Levels::default());
+                let runs =
+                    self.split_into_runs(&tree.readings, &ruby.reading, &Levels::default(), None);
                 self.collect_keys(&tree.readings, &runs, &ruby.reading, &mut keys, &mut seen);
                 if let Some(key) = split_key(&ruby.reading, Role::Ruby) {
                     self.tree_splits.insert(key, (self.vertical, runs));
@@ -1581,7 +1698,8 @@ impl Shaper {
         seen: &mut FxHashSet<RunKey>,
     ) {
         for run in runs {
-            let run_text = &text[run.text.start as usize..run.text.end as usize];
+            let mut buffer = [0; 4];
+            let run_text = run.display_text(text, &mut buffer);
             if matches!(run.kind, RunKind::Break | RunKind::Atom) || starts_with_mark(run_text) {
                 continue;
             }
@@ -1903,22 +2021,40 @@ impl Shaper {
         form
     }
 
-    fn split_into_runs(&mut self, text: &str, spans: &[Span], levels: &Levels) -> Vec<Run> {
+    fn split_into_runs(
+        &mut self,
+        text: &str,
+        spans: &[Span],
+        levels: &Levels,
+        base_rubies: Option<&[Ruby]>,
+    ) -> Vec<Run> {
+        let forms = match (self.composition, base_rubies) {
+            (Some(mode), Some(rubies)) => {
+                mode.substitutions(&mut self.fonts, text, spans, rubies, self.vertical)
+            }
+            _ => FxHashMap::default(),
+        };
         let mut runs: Vec<Run> = Vec::with_capacity(spans.len());
+        let mut combined_end = 0;
+        let punctuation = self.composition.and_then(composition::Mode::punctuation);
         for (index, span) in spans.iter().enumerate() {
-            let stack = self
-                .fonts
-                .stack_id_arc(&span.style.family, span.style.weight);
-            let tcy = span.tcy != 0 && (self.vertical || !self.is_jlreq);
+            let stack = self.fonts.stack_for(&span.style);
+            let tcy =
+                span.tcy != 0 && (self.vertical || !self.is_jlreq && self.composition.is_none());
             let slice = &text[span.text.start as usize..span.text.end as usize];
             let first = slice.chars().next().unwrap();
 
             for (k, ch) in slice.char_indices() {
                 let start = span.text.start + k as u32;
-                let end = start + ch.len_utf8() as u32;
+                if start < combined_end {
+                    continue;
+                }
+                let mut end = start + ch.len_utf8() as u32;
                 let is_emoji = slice[k + ch.len_utf8()..].starts_with('\u{fe0f}');
-
-                let face = if span.atom != 0 {
+                let replacement = forms.get(&start);
+                let face = if let Some(&(_, face)) = replacement {
+                    face
+                } else if span.atom != 0 {
                     self.fonts.primary_face(stack)
                 } else if let Some(run) = runs
                     .last()
@@ -1932,12 +2068,29 @@ impl Shaper {
                 };
 
                 let level = levels.at(start);
-                let kind = if ch == '\n' {
+                let replacement = replacement.map(|&(form, _)| form);
+                let display = replacement.unwrap_or(ch);
+                let kind = if ch == '\n'
+                    || self.composition.is_some() && matches!(ch, '\u{2028}' | '\u{2029}')
+                {
                     RunKind::Break
                 } else if span.atom != 0 {
                     RunKind::Atom
                 } else if tcy {
                     RunKind::Combined
+                } else if let (Some(punctuation), Some(rubies)) = (punctuation, base_rubies)
+                    && let Some((stop, cells)) = punctuation.combined_marks(
+                        text,
+                        start,
+                        &spans[index..],
+                        rubies,
+                        self.vertical,
+                        |c| self.fonts.covers(face, c),
+                    )
+                {
+                    end = stop;
+                    combined_end = stop;
+                    RunKind::Punctuation(cells)
                 } else if level % 2 == 1 {
                     RunKind::RightToLeft
                 } else if !self.vertical {
@@ -1947,7 +2100,9 @@ impl Shaper {
                         Orientation::Upright => RunKind::Upright,
                         Orientation::Sideways => RunKind::Sideways,
                         Orientation::Mixed
-                            if is_upright(ch) || self.has_vertical_form(face, ch) =>
+                            if is_upright(display)
+                                && !self.composition.is_some_and(|mode| mode.rotates(display))
+                                || self.has_vertical_form(face, display) =>
                         {
                             RunKind::Upright
                         }
@@ -1958,7 +2113,9 @@ impl Shaper {
                 let touches_space =
                     ch == ' ' || (start > 0 && text.as_bytes()[start as usize - 1] == b' ');
                 let separate = touches_space
+                    || replacement.is_some()
                     || matches!(kind, RunKind::Break | RunKind::Atom)
+                    || matches!(kind, RunKind::Punctuation(_))
                     || self.split_pairs.is_some_and(|level| {
                         !tcy && slice[..k].ends_with(ch) && jlreq::splits_pair(ch, level)
                     });
@@ -1967,6 +2124,7 @@ impl Shaper {
                         && run.level == level
                         && run.span == index as u32
                         && run.face == face
+                        && run.replacement.is_none()
                         && !separate
                         && (!self.is_jlreq
                             || kind != RunKind::Horizontal
@@ -1981,6 +2139,7 @@ impl Shaper {
                     Some(run) if joins(run) => run.text.end = end,
                     _ => runs.push(Run {
                         text: start..end,
+                        replacement,
                         span: index as u32,
                         face,
                         kind,
@@ -2385,6 +2544,7 @@ fn new_unit(
         has_soft_wrap: false,
         stretch,
         is_hard_break: false,
+        is_soft_hyphen: false,
         atom: 0,
         atom_offset: 0.0,
         reach: 0.0,
