@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use fontique::{
-    Attributes, Blob, Collection, CollectionOptions, FontInfoOverride, FontWeight, QueryFamily,
-    QueryStatus, SourceCache, SourceKind,
+    Attributes, Blob, Collection, CollectionOptions, FontInfoOverride, FontStyle, FontWeight,
+    QueryFamily, QueryStatus, SourceCache, SourceKind, Synthesis,
 };
 use rustc_hash::FxHashMap;
 use skrifa::font::glyph::bitmap::Pixels;
@@ -235,8 +235,23 @@ impl Face {
     }
 }
 
-type FallbackFaces = FxHashMap<(FaceId, u16, char, bool), Option<FaceId>>;
-type RecentStack = (Arc<[Box<str>]>, u16, u16);
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct FaceRequest {
+    weight: u16,
+    italic: bool,
+}
+
+impl FaceRequest {
+    fn regular(weight: u16) -> Self {
+        Self {
+            weight,
+            italic: false,
+        }
+    }
+}
+
+type FallbackFaces = FxHashMap<(FaceId, FaceRequest, char, bool), Option<FaceId>>;
+type RecentStack = (Arc<[Box<str>]>, FaceRequest, u16);
 
 struct FontRevision(u64);
 
@@ -259,17 +274,17 @@ pub struct Fonts {
     pub faces: Vec<Face>,
     revision: FontRevision,
     stacks: Vec<Vec<FaceId>>,
-    stack_weights: Vec<u16>,
+    stack_requests: Vec<FaceRequest>,
     stack_faces: FxHashMap<(u16, char, bool), FaceId>,
     face_cache: Box<[(u32, u16, FaceId); 512]>,
     fallbacks: FxHashMap<Box<str>, FallbackFaces>,
     bounds_em: FxHashMap<(FaceId, u32), Option<[f32; 4]>>,
     bounds: FxHashMap<(FaceId, u32), Option<tiny_skia_path::Rect>>,
     outline_builder: PathBuilder,
-    stack_ids: FxHashMap<u16, FxHashMap<Vec<Box<str>>, u16>>,
+    stack_ids: FxHashMap<FaceRequest, FxHashMap<Vec<Box<str>>, u16>>,
     recent_stacks: [Option<RecentStack>; 4],
     recent_stack_cursor: usize,
-    loaded_faces: FxHashMap<(String, u16, Option<String>), Option<FaceId>>,
+    loaded_faces: FxHashMap<(String, FaceRequest, Option<String>), Option<FaceId>>,
     collection: Collection,
     sources: SourceCache,
     blobs: FxHashMap<u64, FontBytes>,
@@ -343,7 +358,7 @@ impl Fonts {
     #[cfg(feature = "books")]
     pub(crate) fn local_family(&mut self, name: &str, weight: u16) -> Option<Box<str>> {
         let family = name.to_lowercase();
-        self.load_face(&family, weight, None)?;
+        self.load_face(&family, FaceRequest::regular(weight), None)?;
         Some(family.into())
     }
 
@@ -394,7 +409,7 @@ impl Fonts {
             faces: Vec::new(),
             revision: FontRevision::new(),
             stacks: Vec::new(),
-            stack_weights: Vec::new(),
+            stack_requests: Vec::new(),
             stack_faces: FxHashMap::default(),
             face_cache: Box::new([(u32::MAX, 0, 0); 512]),
             fallbacks: FxHashMap::default(),
@@ -447,10 +462,15 @@ impl Fonts {
         self.revision = FontRevision::new();
     }
 
-    fn registered_face(&mut self, ch: char, is_emoji: bool, weight: u16) -> Option<FaceId> {
+    fn registered_face(
+        &mut self,
+        ch: char,
+        is_emoji: bool,
+        request: FaceRequest,
+    ) -> Option<FaceId> {
         (0..self.registered.len()).find_map(|k| {
             let family = self.registered[k].clone();
-            let face = self.load_face(&family, weight, None)?;
+            let face = self.load_face(&family, request, None)?;
             self.suits(face, ch, is_emoji).then_some(face)
         })
     }
@@ -458,21 +478,49 @@ impl Fonts {
     fn load_face(
         &mut self,
         family: &str,
-        weight: u16,
-        mut postscript_name: Option<String>,
+        request: FaceRequest,
+        postscript_name: Option<String>,
     ) -> Option<FaceId> {
-        let key = (family.to_string(), weight, postscript_name.clone());
+        let key = (family.to_string(), request, postscript_name.clone());
         if let Some(face) = self.loaded_faces.get(&key) {
             return *face;
         }
 
-        let mut found = self.matched_font(family, weight);
+        let face = self.resolve_face(family, request, postscript_name);
+        self.loaded_faces.insert(key, face);
+        face
+    }
+
+    fn resolve_face(
+        &mut self,
+        family: &str,
+        request: FaceRequest,
+        mut postscript_name: Option<String>,
+    ) -> Option<FaceId> {
+        let weight = request.weight;
+        let mut found = self.matched_font(family, request);
+        if request.italic {
+            if found.is_none()
+                && self.has_system_fonts
+                && self.collection.family_id(family).is_none()
+                && let Some(name) = postscript_family(family)
+            {
+                found = self.matched_font(&name, request);
+            }
+            return match found {
+                Some((blob, index, synthesis)) => {
+                    self.add_face(blob, index, family, weight, None, synthesis)
+                }
+                None => self.load_face(family, FaceRequest::regular(weight), postscript_name),
+            };
+        }
         if found.is_none()
             && self.has_system_fonts
             && let Some((path, regular_name)) = system_font(family)
         {
             let file = self.map_font(&path)?;
-            found = family_index(file.as_ref(), family).map(|index| (file, index));
+            found = family_index(file.as_ref(), family)
+                .map(|index| (file, index, Synthesis::default()));
             postscript_name = postscript_name.or(Some(regular_name));
         }
 
@@ -496,45 +544,55 @@ impl Fonts {
 
             match postscript_match {
                 Some((_, _, face_weight)) if weight >= 600 && face_weight < 600.0 => {
-                    let face = self.load_face(&font_name.to_lowercase(), weight, postscript_name);
-                    self.loaded_faces.insert(key, face);
-                    return face;
+                    return self.load_face(&font_name.to_lowercase(), request, postscript_name);
                 }
-                Some((blob, index, _)) => found = Some((blob, index)),
+                Some((blob, index, _)) => found = Some((blob, index, Synthesis::default())),
                 None => {}
             }
         }
 
-        let face = found
-            .and_then(|(blob, index)| self.add_face(blob, index, family, weight, postscript_name));
-        self.loaded_faces.insert(key, face);
-
-        face
+        let (blob, index, synthesis) = found?;
+        self.add_face(blob, index, family, weight, postscript_name, synthesis)
     }
 
-    fn matched_font(&mut self, family: &str, weight: u16) -> Option<(Blob<u8>, u32)> {
+    fn matched_font(
+        &mut self,
+        family: &str,
+        request: FaceRequest,
+    ) -> Option<(Blob<u8>, u32, Synthesis)> {
         let mut query = self.collection.query(&mut self.sources);
         query.set_families([QueryFamily::Named(family)]);
         query.set_attributes(Attributes {
-            weight: FontWeight::new(weight as f32),
+            weight: FontWeight::new(request.weight as f32),
+            style: if request.italic {
+                FontStyle::Italic
+            } else {
+                FontStyle::Normal
+            },
             ..Default::default()
         });
 
         let mut found = None;
         query.matches_with(|font| {
-            found = Some((font.blob.clone(), font.index, font.family));
+            found = Some((font.blob.clone(), font.index, font.family, font.synthesis));
             QueryStatus::Stop
         });
         drop(query);
 
-        let (blob, index, (family, position)) = found?;
-        if let Some(info) = self.collection.family(family)
-            && let Some(font) = info.fonts().get(position)
-            && let SourceKind::Path(path) = font.source().kind()
+        let (blob, index, (family, position), synthesis) = found?;
+        let info = self.collection.family(family)?;
+        let font = info.fonts().get(position)?;
+        if request.italic
+            && !font.has_italic_axis()
+            && !font.has_slant_axis()
+            && (font.style() == FontStyle::Normal || info.fonts().len() == 1)
         {
+            return None;
+        }
+        if let SourceKind::Path(path) = font.source().kind() {
             self.paths.insert(blob.id(), path.clone());
         }
-        Some((blob, index))
+        Some((blob, index, synthesis))
     }
 
     fn add_face(
@@ -544,6 +602,7 @@ impl Fonts {
         family: &str,
         weight: u16,
         postscript_name: Option<String>,
+        synthesis: Synthesis,
     ) -> Option<FaceId> {
         let id = FaceId::try_from(self.faces.len()).ok()?;
         let bytes = self
@@ -572,7 +631,13 @@ impl Fonts {
                     .iter()
                     .find(|(key, value)| *key == tag && value.is_finite())
                     .map(|(_, value)| *value)
-                    .or_else(|| (tag == *b"wght").then_some(weight as f32))?;
+                    .or_else(|| (tag == *b"wght").then_some(weight as f32))
+                    .or_else(|| {
+                        synthesis.variation_settings().find_map(|(axis, value)| {
+                            (matches!(&tag, b"ital" | b"slnt") && axis.to_bytes() == tag)
+                                .then_some(value)
+                        })
+                    })?;
                 let value = value.clamp(axis.min_value(), axis.max_value());
                 Some(FontAxis {
                     tag,
@@ -643,25 +708,40 @@ impl Fonts {
         Some(id)
     }
 
-    pub(crate) fn stack_id_arc(&mut self, family: &Arc<[Box<str>]>, weight: u16) -> u16 {
+    pub(crate) fn stack_for(&mut self, style: &crate::style::Style) -> u16 {
+        self.stack_id_arc(&style.family, style.weight, style.italic)
+    }
+
+    pub(crate) fn stack_id_arc(
+        &mut self,
+        family: &Arc<[Box<str>]>,
+        weight: u16,
+        italic: bool,
+    ) -> u16 {
+        let request = FaceRequest { weight, italic };
         for slot in &self.recent_stacks {
-            if let Some((cached_family, cached_weight, stack)) = slot
-                && *cached_weight == weight
+            if let Some((cached_family, cached_request, stack)) = slot
+                && *cached_request == request
                 && Arc::ptr_eq(cached_family, family)
             {
                 return *stack;
             }
         }
 
-        let stack = self.stack_id(family, weight);
+        let stack = self.request_stack(family, request);
         let slot = self.recent_stack_cursor;
         self.recent_stack_cursor = (slot + 1) & 3;
-        self.recent_stacks[slot] = Some((Arc::clone(family), weight, stack));
+        self.recent_stacks[slot] = Some((Arc::clone(family), request, stack));
         stack
     }
 
     pub fn stack_id(&mut self, family: &[Box<str>], weight: u16) -> u16 {
-        if let Some(&stack) = self.stack_ids.get(&weight).and_then(|ids| ids.get(family)) {
+        self.request_stack(family, FaceRequest::regular(weight))
+    }
+
+    fn request_stack(&mut self, family: &[Box<str>], request: FaceRequest) -> u16 {
+        let weight = request.weight;
+        if let Some(&stack) = self.stack_ids.get(&request).and_then(|ids| ids.get(family)) {
             return stack;
         }
 
@@ -679,7 +759,7 @@ impl Fonts {
         }
         let mut faces = Vec::new();
         for name in names {
-            if let Some(face) = self.load_face(&name, weight, None)
+            if let Some(face) = self.load_face(&name, request, None)
                 && !faces.contains(&face)
             {
                 faces.push(face);
@@ -687,25 +767,25 @@ impl Fonts {
         }
         if faces.is_empty() {
             let mincho = self.mincho;
-            faces.extend(self.load_face(mincho, weight, None));
+            faces.extend(self.load_face(mincho, request, None));
         }
 
         if faces.is_empty()
             && self.has_system_fonts
             && let Some((family, postscript_name)) = system_fallback(self.mincho, weight, "A", None)
         {
-            faces.extend(self.load_face(&family.to_lowercase(), weight, postscript_name));
+            faces.extend(self.load_face(&family.to_lowercase(), request, postscript_name));
         }
         if faces.is_empty() && !self.faces.is_empty() {
             faces.push(0);
         }
 
         self.stacks.push(faces);
-        self.stack_weights.push(weight);
+        self.stack_requests.push(request);
         let stack = self.stacks.len() as u16 - 1;
 
         self.stack_ids
-            .entry(weight)
+            .entry(request)
             .or_default()
             .insert(family.to_vec(), stack);
 
@@ -810,8 +890,8 @@ impl Fonts {
             return first;
         }
 
-        let weight = self.stack_weights[stack as usize];
-        let fallback_key = (first, weight, ch, is_emoji);
+        let request = self.stack_requests[stack as usize];
+        let fallback_key = (first, request, ch, is_emoji);
         let locale_key = locale.unwrap_or_default();
         let found = match self
             .fallbacks
@@ -820,35 +900,7 @@ impl Fonts {
         {
             Some(&found) => found,
             None => {
-                let primary_name = self.faces[first as usize].primary_name.clone();
-                let mut text_bytes = [0u8; 8];
-                let text = if is_emoji {
-                    let len = ch.encode_utf8(&mut text_bytes).len();
-                    let end = len + '\u{fe0f}'.encode_utf8(&mut text_bytes[len..]).len();
-                    std::str::from_utf8(&text_bytes[..end]).unwrap()
-                } else {
-                    ch.encode_utf8(&mut text_bytes)
-                };
-                let found = self
-                    .has_system_fonts
-                    .then(|| system_fallback(&primary_name, weight, text, locale))
-                    .flatten()
-                    .and_then(|(family, postscript_name)| {
-                        self.load_face(&family.to_lowercase(), weight, postscript_name)
-                    });
-                let found = found
-                    .filter(|&face| self.suits(face, ch, is_emoji))
-                    .or_else(|| {
-                        self.has_system_fonts
-                            .then(|| cascade_families(&primary_name, ch, locale))?
-                            .iter()
-                            .find_map(|family| {
-                                let face = self.load_face(&family.to_lowercase(), weight, None)?;
-                                self.suits(face, ch, is_emoji).then_some(face)
-                            })
-                    })
-                    .or_else(|| self.registered_face(ch, is_emoji, weight));
-
+                let found = self.fallback_face(first, request, ch, is_emoji, locale);
                 self.fallbacks
                     .entry(locale_key.into())
                     .or_default()
@@ -864,6 +916,54 @@ impl Fonts {
                 .map(|base| self.face_for(stack, base, false, locale))
                 .unwrap_or(first),
         }
+    }
+
+    fn fallback_face(
+        &mut self,
+        first: FaceId,
+        request: FaceRequest,
+        ch: char,
+        is_emoji: bool,
+        locale: Option<&str>,
+    ) -> Option<FaceId> {
+        let primary_name = self.faces[first as usize].primary_name.clone();
+        let mut text_bytes = [0u8; 8];
+        let text = if is_emoji {
+            let len = ch.encode_utf8(&mut text_bytes).len();
+            let end = len + '\u{fe0f}'.encode_utf8(&mut text_bytes[len..]).len();
+            std::str::from_utf8(&text_bytes[..end]).unwrap()
+        } else {
+            ch.encode_utf8(&mut text_bytes)
+        };
+        let system = self
+            .has_system_fonts
+            .then(|| system_fallback(&primary_name, request.weight, text, locale))
+            .flatten();
+        let mut cascade = None;
+        let regular = request.italic.then(|| FaceRequest::regular(request.weight));
+        for request in std::iter::once(request).chain(regular) {
+            if let Some((family, name)) = &system
+                && let Some(face) = self.load_face(&family.to_lowercase(), request, name.clone())
+                && self.suits(face, ch, is_emoji)
+            {
+                return Some(face);
+            }
+            if self.has_system_fonts {
+                let families =
+                    cascade.get_or_insert_with(|| cascade_families(&primary_name, ch, locale));
+                for family in families.iter() {
+                    if let Some(face) = self.load_face(&family.to_lowercase(), request, None)
+                        && self.suits(face, ch, is_emoji)
+                    {
+                        return Some(face);
+                    }
+                }
+            }
+            if let Some(face) = self.registered_face(ch, is_emoji, request) {
+                return Some(face);
+            }
+        }
+        None
     }
 }
 

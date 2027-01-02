@@ -1184,7 +1184,7 @@ impl Shaper {
         span: &Span,
     ) {
         let style = &span.style;
-        let stack = self.fonts.stack_id_arc(&style.family, style.weight);
+        let stack = self.fonts.stack_for(style);
         let (size, mark, color, shift) = (style.font_size, style.emphasis, style.color, span.shift);
 
         let at = paragraph.glyphs.len();
@@ -1253,7 +1253,7 @@ impl Shaper {
     }
 
     fn extent(&mut self, style: &Style, shift: f32) -> (f32, f32) {
-        let stack = self.fonts.stack_id_arc(&style.family, style.weight);
+        let stack = self.fonts.stack_for(style);
         let face = &self.fonts.faces[self.fonts.primary_face(stack) as usize];
         let ascent = face.ascent_px(style.font_size);
 
@@ -1479,9 +1479,7 @@ impl Shaper {
         let size = self.atom_sizes[atom as usize - 1].1;
         match source.atoms[atom as usize - 1].style.vertical_align {
             VerticalAlign::Middle if !self.vertical && !self.is_jlreq => {
-                let stack = self
-                    .fonts
-                    .stack_id_arc(&span.style.family, span.style.weight);
+                let stack = self.fonts.stack_for(&span.style);
                 let face = &self.fonts.faces[self.fonts.primary_face(stack) as usize];
                 span.shift + (face.x_height * span.style.font_size - size) / 2.0
             }
@@ -1906,9 +1904,7 @@ impl Shaper {
     fn split_into_runs(&mut self, text: &str, spans: &[Span], levels: &Levels) -> Vec<Run> {
         let mut runs: Vec<Run> = Vec::with_capacity(spans.len());
         for (index, span) in spans.iter().enumerate() {
-            let stack = self
-                .fonts
-                .stack_id_arc(&span.style.family, span.style.weight);
+            let stack = self.fonts.stack_for(&span.style);
             let tcy = span.tcy != 0 && (self.vertical || !self.is_jlreq);
             let slice = &text[span.text.start as usize..span.text.end as usize];
             let first = slice.chars().next().unwrap();

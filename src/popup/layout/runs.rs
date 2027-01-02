@@ -1379,7 +1379,7 @@ impl<'a> TextFragments<'a> {
         if let Some(&(_, value)) = self.extents.iter().find(|&&(k, _)| k == ptr) {
             return value;
         }
-        let stack = self.fonts.stack_id_arc(&style.family, style.weight);
+        let stack = self.fonts.stack_for(style);
         let value = extent(
             &self.fonts.faces[self.fonts.primary_face(stack) as usize],
             style.font_size,
@@ -1423,7 +1423,7 @@ impl<'a> TextFragments<'a> {
         let Some(rt) = rt else { return };
         let fonts = &mut *self.fonts;
         let mut text_rect = |style: &Style, shift: f32, x: f32, width: f32| {
-            let stack = fonts.stack_id_arc(&style.family, style.weight);
+            let stack = fonts.stack_for(style);
             let (ascent, descent) = extent(
                 &fonts.faces[fonts.primary_face(stack) as usize],
                 style.font_size,
@@ -1592,7 +1592,7 @@ impl<'a> BoxTree<'a> {
         let mut styler = |node: RunNodeRef, _| nodes[node.1].style.clone();
         let fonts = &mut self.shaper.fonts;
         let mut style_metrics = |style: &Style| {
-            let stack = fonts.stack_id_arc(&style.family, style.weight);
+            let stack = fonts.stack_for(style);
             metrics(&fonts.faces[fonts.primary_face(stack) as usize], style)
         };
         let element_index = |node: RunNodeRef| nodes[node.1].element;
@@ -2466,7 +2466,7 @@ impl<'a> BoxTree<'a> {
             .iter()
             .flat_map(|paragraph| &paragraph.spans)
             .map(|span| {
-                let stack = fonts.stack_id_arc(&span.style.family, span.style.weight);
+                let stack = fonts.stack_for(&span.style);
                 let face = &fonts.faces[fonts.primary_face(stack) as usize];
                 let (ascent, descent, _, _) = metrics(face, &span.style);
                 (ascent, descent)
@@ -2677,7 +2677,7 @@ impl<'a> BoxTree<'a> {
     }
 
     fn font_height(&mut self, style: &Style) -> f32 {
-        let stack = self.shaper.fonts.stack_id_arc(&style.family, style.weight);
+        let stack = self.shaper.fonts.stack_for(style);
         let face = &self.shaper.fonts.faces[self.shaper.fonts.primary_face(stack) as usize];
         face.height(style.font_size)
     }
@@ -2741,7 +2741,7 @@ impl<'a> BoxTree<'a> {
     ) {
         if let (Some(k), Some(line)) = (document.bullet, layout.flow.lines.first()) {
             let style = boxes.styles[k].unwrap();
-            let stack = self.shaper.fonts.stack_id_arc(&style.family, style.weight);
+            let stack = self.shaper.fonts.stack_for(style);
             let ascent = self.shaper.fonts.faces[self.shaper.fonts.primary_face(stack) as usize]
                 .ascent_px(style.font_size);
             let (size, offset) = bullet_metrics(ascent);
@@ -3001,10 +3001,7 @@ impl<'a> BoxTree<'a> {
         let element = boxes.elements.get(&id).copied();
         let (ascent, descent) = match element.and_then(|k| boxes.styles.get(k).copied().flatten()) {
             Some(run_style) => {
-                let stack = self
-                    .shaper
-                    .fonts
-                    .stack_id_arc(&run_style.family, run_style.weight);
+                let stack = self.shaper.fonts.stack_for(run_style);
                 let face = &self.shaper.fonts.faces[self.shaper.fonts.primary_face(stack) as usize];
                 extent(face, run_style.font_size)
             }

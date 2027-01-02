@@ -361,7 +361,7 @@ impl Index {
             .iter()
             .flat_map(|paragraph| &paragraph.spans)
         {
-            let stack = fonts.stack_id_arc(&span.style.family, span.style.weight);
+            let stack = fonts.stack_for(&span.style);
             let face = &fonts.faces[fonts.primary_face(stack) as usize];
             let (ascent, descent, _, _) = metrics(face, &span.style);
             extents.push((ascent, descent));
