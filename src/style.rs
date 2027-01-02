@@ -120,6 +120,7 @@ pub struct Style {
     pub underline_offset: Option<f32>,
     pub decoration_thickness: Option<f32>,
     pub is_combined: bool,
+    pub is_warichu: bool,
     pub emphasis: char,
     pub orientation: Orientation,
     pub line_break: LineBreak,
@@ -171,10 +172,11 @@ impl Style {
             underline_offset: None,
             decoration_thickness: None,
             is_combined: false,
+            is_warichu: false,
             emphasis: '\0',
             orientation: Orientation::Mixed,
             line_break: LineBreak::Auto,
-            ruby_position: RubyPosition::Over,
+            ruby_position: RubyPosition::Alternate,
             word_break: WordBreak::Normal,
             break_word: false,
             white_space: WhiteSpace::Normal,
@@ -214,6 +216,7 @@ impl Style {
             color: self.color,
             underline_offset: self.underline_offset,
             is_combined: self.is_combined,
+            is_warichu: self.is_warichu,
             emphasis: self.emphasis,
             orientation: self.orientation,
             line_break: self.line_break,
@@ -312,6 +315,8 @@ impl Style {
             },
             is_combined: computed.inherited_text.text_combine_upright
                 == computed::TextCombineUpright::All,
+            is_warichu: computed.inherited_text.text_combine_upright
+                == computed::TextCombineUpright::Lines,
             emphasis: emphasis(&computed.inherited_text.text_emphasis_style),
             orientation: match computed.inherited_box.text_orientation {
                 computed::TextOrientation::Mixed => Orientation::Mixed,

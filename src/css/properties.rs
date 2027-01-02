@@ -174,7 +174,7 @@ properties! {
         "text-combine-upright" TextCombineUpright text_combine_upright: TextCombineUpright = parse_text_combine, TextCombineUpright::None;
         "text-emphasis-style" TextEmphasisStyle text_emphasis_style: TextEmphasisStyle = TextEmphasisStyle::parse, TextEmphasisStyle::None;
         "text-emphasis-color" TextEmphasisColor text_emphasis_color: Color = parse_color, Color::CurrentColor;
-        "ruby-position" RubyPosition ruby_position: RubyPosition = RubyPosition::parse, RubyPosition::Over;
+        "ruby-position" RubyPosition ruby_position: RubyPosition = RubyPosition::parse, RubyPosition::Alternate;
     }
     inherited_box InheritedBox true {
         "visibility" Visibility visibility: Visibility = Visibility::parse, Visibility::Visible;
@@ -1244,6 +1244,14 @@ pub fn parse_values<'i>(
     context: &Context,
 ) -> Result<Vec<Value>, Error> {
     let values = match Property::from_name(name).or_else(|| alias(name)) {
+        Some(Property::TextCombineUpright)
+            if name.eq_ignore_ascii_case("text-combine")
+                && input
+                    .try_parse(|p| p.expect_ident_matching("lines"))
+                    .is_ok() =>
+        {
+            vec![Value::TextCombineUpright(TextCombineUpright::Lines)]
+        }
         Some(property) => vec![property.parse(input, context)?],
         None => parse_shorthand(name, input, context)?,
     };

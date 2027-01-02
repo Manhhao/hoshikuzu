@@ -42,11 +42,34 @@ pub struct Line {
 }
 
 impl Line {
+    pub(crate) fn subline(&self, text: &Range<u32>) -> Option<&(Range<u32>, f32)> {
+        let rows = &self.composed.as_ref()?.sublines;
+        let i = rows.partition_point(|(range, _)| range.end <= text.start);
+        rows.get(i)
+            .filter(|(range, _)| range.start <= text.start && text.end <= range.end)
+    }
+
+    pub(crate) fn pen_runs<'a>(
+        &'a self,
+        paragraph: &'a ShapedParagraph,
+        pens: &'a [(usize, f32, f32)],
+    ) -> impl Iterator<Item = &'a [(usize, f32, f32)]> {
+        let split = self
+            .composed
+            .as_ref()
+            .is_some_and(|line| !line.sublines.is_empty());
+        let subline = |k: usize| self.subline(&paragraph.units[k].text);
+        pens.chunk_by(move |a, b| !split || subline(a.0) == subline(b.0))
+    }
+
     pub fn aligned_shift(&self, text: &Range<u32>) -> f32 {
-        self.aligned_shifts
-            .iter()
-            .find(|(range, _)| range.start <= text.start && text.end <= range.end)
-            .map_or(0.0, |entry| entry.1)
+        let shift = self.subline(text).map_or(0.0, |entry| entry.1);
+        shift
+            + self
+                .aligned_shifts
+                .iter()
+                .find(|(range, _)| range.start <= text.start && text.end <= range.end)
+                .map_or(0.0, |entry| entry.1)
     }
 }
 
@@ -790,6 +813,13 @@ pub fn for_each_pen(
         pens.push((k, pen, advance))
     });
 
+    for run in line.pen_runs(paragraph, &pens) {
+        let units = &paragraph.units[run[0].0..=run[run.len() - 1].0];
+        visual_pens(units, run, &mut each);
+    }
+}
+
+fn visual_pens(units: &[Unit], pens: &[(usize, f32, f32)], mut each: impl FnMut(usize, f32, f32)) {
     let widths: Vec<f32> = (0..pens.len())
         .map(|n| match pens.get(n + 1) {
             Some(&(_, next, _)) => next - pens[n].1,
@@ -1910,10 +1940,11 @@ impl LayoutPass<'_> {
                     )
                 }
             };
-            let overflow = match &composed {
+            let (overflow, reading_end) = match &composed {
                 Some(_) => ruby_overflow(&paragraph, faces, line_units, vertical, over),
-                None => 0.0,
+                None => (0.0, 0.0),
             };
+            let under = under.max(reading_end);
 
             context.commit_margin();
             context.cursor += inset.before;
@@ -1974,7 +2005,12 @@ impl LayoutPass<'_> {
 
             let piece = context.pieces.last_mut().unwrap();
             piece.is_blank = is_blank;
-            (piece.overflow, piece.room) = (overflow, piece.end - atoms_end);
+            let end = if reading_end > 0.0 {
+                atoms_end.max(baseline + reading_end)
+            } else {
+                atoms_end
+            };
+            (piece.overflow, piece.room) = (overflow, piece.end - end);
             context.inline_end = context.inline_end.max(extent);
             context.cursor += over + under;
         }
@@ -2069,18 +2105,15 @@ impl LayoutPass<'_> {
                 justifies: expands_line(block.text_align, settings.expand_lines),
                 justifies_last: block.text_align_last == AlignLast::Justify,
             };
-            let items = std::mem::take(&mut self.jlreq.items);
-            let composer = jlreq::ParagraphComposer::with_scratch(
+            let composed = jlreq::compose(
                 paragraph,
-                &items,
+                source,
                 &options,
+                length,
+                indent,
+                vertical,
                 &mut self.jlreq,
             );
-            let mut composed = composer.compose_with(length, indent, &mut self.jlreq);
-
-            composer.audit(&mut composed);
-            composer.return_scratch(&mut self.jlreq);
-            self.jlreq.items = items;
             lines.extend(
                 composed
                     .into_iter()
@@ -2823,13 +2856,25 @@ fn ruby_overflow(
     line: &[Unit],
     vertical: bool,
     over: f32,
-) -> f32 {
+) -> (f32, f32) {
+    let under = line
+        .iter()
+        .filter(|unit| unit.has_ruby && unit.reading_extent.1 > 0.0)
+        .map(|unit| {
+            let descent = if vertical {
+                0.5
+            } else {
+                -faces[unit.face as usize].ideographic_bottom
+            };
+            descent * unit.size + unit.reading_extent.1
+        })
+        .fold(0.0, f32::max);
     let rubies = line
         .iter()
         .flat_map(|unit| unit.annotation_glyphs.clone())
         .map(|index| &paragraph.glyphs[index as usize])
         .filter(|glyph| glyph.role == Role::Ruby);
-    rubies
+    let overflow = rubies
         .map(|glyph| {
             glyph.block_offset
                 + if vertical {
@@ -2839,7 +2884,8 @@ fn ruby_overflow(
                 }
                 - over
         })
-        .fold(0.0, f32::max)
+        .fold(0.0, f32::max);
+    (overflow, under)
 }
 
 pub fn lay_out(tree: &Tree, shaper: &mut Shaper, settings: &Settings) -> Layout {

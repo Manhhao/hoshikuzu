@@ -1,3 +1,5 @@
+pub(crate) mod warichu;
+
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -34,8 +36,11 @@ pub const IDEOGRAPH: u8 = 19;
 pub const ORNAMENTED: u8 = 21;
 pub const SIMPLE_RUBY: u8 = 22;
 pub const JUKUGO_RUBY: u8 = 23;
+pub const GROUPED_NUMERAL: u8 = 24;
 pub const WESTERN_SPACE: u8 = 26;
 pub const WESTERN: u8 = 27;
+pub const WARICHU_OPEN: u8 = 28;
+pub const WARICHU_CLOSE: u8 = 29;
 pub const TATE_CHU_YOKO: u8 = 30;
 
 // B.2
@@ -72,6 +77,8 @@ mod expansion_note {
     pub const ORNAMENTED_COMPLEXES: u8 = 5;
     pub const SIMPLE_RUBY_COMPLEXES: u8 = 6;
     pub const JUKUGO_RUBY_COMPLEXES: u8 = 7;
+    pub const ABBREVIATION_AFTER_NUMERAL: u8 = 8;
+    pub const WESTERN_AFTER_NUMERAL: u8 = 9;
     pub const ABBREVIATION_AFTER_WESTERN: u8 = 10;
     pub const TATE_CHU_YOKO_RUNS: u8 = 12;
 }
@@ -244,6 +251,11 @@ pub(crate) fn splits_pair(ch: char, kinsoku: Kinsoku) -> bool {
     }
 }
 
+// §3.1.10
+fn inseparable_pair(before: char, after: char) -> bool {
+    before == after || matches!((before, after), ('〳' | '〴', '〵'))
+}
+
 // Table 2
 pub fn can_break(pair: &Pair, kinsoku: Kinsoku) -> bool {
     let (before, after) = (pair.before, pair.after);
@@ -255,10 +267,7 @@ pub fn can_break(pair: &Pair, kinsoku: Kinsoku) -> bool {
             // C.2 notes 4 and 8
             break_note::SPACE_AFTER_DIVIDING_PUNCTUATION | break_note::JUKUGO_RUBY_BASES => true,
             // C.2 note 5
-            break_note::INSEPARABLE_PAIR => {
-                pair.before_char != pair.after_char
-                    && !matches!((pair.before_char, pair.after_char), ('〳' | '〴', '〵'))
-            }
+            break_note::INSEPARABLE_PAIR => !inseparable_pair(pair.before_char, pair.after_char),
             // C.2 notes 6, 7 and 13
             break_note::ORNAMENTED_COMPLEX
             | break_note::SIMPLE_RUBY_COMPLEX
@@ -362,6 +371,7 @@ pub struct ComposedLine {
     pub pens: Vec<f32>,
     pub advances: Vec<f32>,
     pub shifts: Vec<(Range<u32>, f32)>,
+    pub sublines: Box<[(Range<u32>, f32)]>,
     pub width: f32,
     pub length: f32,
     pub indent: f32,
@@ -416,10 +426,16 @@ fn group_sizes(
 ) -> FxHashMap<u32, (u32, bool)> {
     let mut sizes: FxHashMap<u32, (u32, bool)> = FxHashMap::default();
 
+    let mut previous = None;
     for (ruby, &group) in paragraph.rubies.iter().zip(groups) {
         let unit = &paragraph.units[ruby.unit as usize];
         let entry = sizes.entry(group).or_insert((0, true));
         entry.0 += 1;
+        let (over, under) = unit.reading_extent;
+        let is_under = under > 0.0;
+        let same_side = previous.is_none_or(|(last, side)| last != group || side == is_under);
+        entry.1 &= same_side && !(is_under && over > 0.0);
+        previous = Some((group, is_under));
         entry.1 &= text[unit.text.start as usize..unit.text.end as usize]
             .chars()
             .all(|ch| classify(ch, false, true) == IDEOGRAPH);
@@ -434,7 +450,7 @@ fn join_adjacent_single_kanji(
     paragraph: &ShapedParagraph,
     sizes: &FxHashMap<u32, (u32, bool)>,
 ) -> Vec<u32> {
-    let mut run: Option<(u32, u32)> = None;
+    let mut run = None;
 
     paragraph
         .rubies
@@ -443,11 +459,16 @@ fn join_adjacent_single_kanji(
             let unit = &paragraph.units[ruby.unit as usize];
             let base = &text[unit.text.start as usize..unit.text.end as usize];
             let single_kanji = sizes[&ruby.group] == (1, true) && base.chars().count() == 1;
+            let under = unit.reading_extent.1 > 0.0;
             let group = match run {
-                Some((group, end)) if single_kanji && end == unit.text.start => group,
+                Some((group, end, side))
+                    if single_kanji && end == unit.text.start && side == under =>
+                {
+                    group
+                }
                 _ => ruby.group,
             };
-            run = single_kanji.then_some((group, unit.text.end));
+            run = single_kanji.then_some((group, unit.text.end, under));
             group
         })
         .collect()
@@ -561,6 +582,61 @@ pub fn items_into(
 
         item
     }));
+    group_numerals(out);
+}
+
+// §3.2.6, A.24
+fn group_numerals(items: &mut [Item]) {
+    let digit = |item: &Item| {
+        is_western(item)
+            && item.first_char.is_ascii_digit()
+            && item.char_count == 1
+            && item.advance < item.size - EPS
+    };
+    let mut i = 0;
+    while i < items.len() {
+        if !digit(&items[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < items.len() && digit(&items[i]) {
+            i += 1;
+        }
+        let first = i;
+        while first - start <= 3
+            && i + 3 < items.len()
+            && !items[i].is_hard_break
+            && matches!(
+                items[i].first_char,
+                ' ' | ',' | '\u{2009}' | '\u{00a0}' | '\u{202f}'
+            )
+            && matches!(items[i].class, WESTERN_SPACE | WESTERN | IDEOGRAPH)
+            && items[i + 1..i + 4].iter().all(digit)
+            && !items.get(i + 4).is_some_and(digit)
+        {
+            i += 4;
+        }
+        if i == first && (items[start].advance - items[start].size / 2.0).abs() > EPS {
+            continue;
+        }
+        if i + 1 < items.len()
+            && is_western(&items[i])
+            && items[i].first_char == '.'
+            && digit(&items[i + 1])
+        {
+            i += 1;
+            while i < items.len() && digit(&items[i]) {
+                i += 1;
+            }
+        }
+        for item in &mut items[start..i] {
+            if item.first_char.is_whitespace() {
+                item.advance = item.size / 4.0;
+            }
+            item.class = GROUPED_NUMERAL;
+        }
+    }
 }
 
 fn is_ruby(item: &Item) -> bool {
@@ -568,7 +644,7 @@ fn is_ruby(item: &Item) -> bool {
 }
 
 fn is_western(item: &Item) -> bool {
-    matches!(item.class, WESTERN | WESTERN_SPACE)
+    matches!(item.class, GROUPED_NUMERAL | WESTERN | WESTERN_SPACE)
         || item.class == IDEOGRAPH && (item.first_char as u32) < 0x100
 }
 
@@ -626,7 +702,8 @@ fn glue_between(before: &Item, after: &Item, options: &Options) -> Glue {
         };
     }
 
-    if after.class == ORNAMENTED && !matches!(before.class, ORNAMENTED | WESTERN_SPACE) {
+    // §3.7.1
+    if after.class == ORNAMENTED && before.class != WESTERN_SPACE {
         return Glue::default();
     }
 
@@ -638,7 +715,7 @@ fn glue_between(before: &Item, after: &Item, options: &Options) -> Glue {
     let same_complex = before.complex_id != 0 && before.complex_id == after.complex_id;
     let inseparable = before_class == INSEPARABLE as usize
         && after_class == INSEPARABLE as usize
-        && before.last_char == after.first_char;
+        && inseparable_pair(before.last_char, after.first_char);
     let cell_index = before_class * 32 + after_class;
     let cell = SPACING[cell_index];
     let quarter = |item: &Item| item.size / 4.0;
@@ -672,6 +749,7 @@ fn glue_between(before: &Item, after: &Item, options: &Options) -> Glue {
         after,
         after_class,
         &expansion_cell,
+        glue.natural,
         (same_complex, inseparable),
         options,
     );
@@ -688,7 +766,7 @@ fn glue_between(before: &Item, after: &Item, options: &Options) -> Glue {
     };
 
     glue.breakable = can_break(&pair, options.kinsoku);
-    glue.after_pair = inseparable;
+    glue.after_pair = inseparable && before.last_char == after.first_char;
     glue.after_dividing_punctuation = pair.before == DIVIDING_PUNCTUATION;
 
     glue
@@ -756,6 +834,7 @@ fn expansion(
     after: &Item,
     after_class: usize,
     expansion_cell: &TableCell,
+    natural: f32,
     (same_complex, inseparable): (bool, bool),
     options: &Options,
 ) -> Adjustment {
@@ -764,7 +843,11 @@ fn expansion(
     let numeral_abbreviation =
         after_class == POSTFIXED_ABBREVIATION as usize && is_numeral(before.last_char);
     let bounded = Adjustment {
-        amount: (expansion_cell.limit - expansion_cell.amount) * em,
+        amount: if expansion_cell.amount > 0.0 {
+            natural * (expansion_cell.limit / expansion_cell.amount - 1.0)
+        } else {
+            expansion_cell.limit * em
+        },
         step: expansion_cell.step,
     };
     let quarter_em = Adjustment {
@@ -783,6 +866,15 @@ fn expansion(
             | expansion_note::JUKUGO_RUBY_COMPLEXES
             | expansion_note::TATE_CHU_YOKO_RUNS,
         ) if !same_complex && !inseparable => quarter_em,
+        // C.2 note 9, E.2 note 8
+        (
+            CellKind::Note,
+            expansion_note::ABBREVIATION_AFTER_NUMERAL | expansion_note::WESTERN_AFTER_NUMERAL,
+        ) if matches!(after.first_char, '%' | '％')
+            && matches!(options.kinsoku, Kinsoku::Loose | Kinsoku::Newspaper) =>
+        {
+            quarter_em
+        }
         // E.2 note 10
         (CellKind::Note, expansion_note::ABBREVIATION_AFTER_WESTERN)
             if !before.last_char.is_ascii_digit() =>
@@ -920,11 +1012,55 @@ fn place_ruby(
     let group = &items[complex];
     let grouped =
         options.jukugo == Jukugo::Group && group.iter().any(|item| item.readings.len() >= 3);
-    if group.len() == 1 || grouped {
-        place_group(&paragraph.parts, group, edges, allowance, options)
-    } else {
-        place_jukugo(&paragraph.parts, group, edges, allowance, options.mono_ruby)
+    if group.len() > 1 && !grouped {
+        return place_jukugo(&paragraph.parts, group, edges, allowance, options.mono_ruby);
     }
+    let mut placement = place_group(&paragraph.parts, group, edges, allowance, options);
+    if let [item] = group
+        && !paragraph.opposite_readings.is_empty()
+    {
+        place_opposite_reading(paragraph, item, options, &mut placement);
+    }
+    placement
+}
+
+// §3.3.4
+fn place_opposite_reading(
+    paragraph: &ShapedParagraph,
+    item: &Item,
+    options: &Options,
+    placement: &mut RubyPlacement,
+) {
+    let readings = &paragraph.opposite_readings;
+    let Ok(index) = readings.binary_search_by_key(&item.bases.start, |r| r.bases) else {
+        return;
+    };
+    let reading = &readings[index];
+    let other = Item {
+        readings: reading.parts.clone(),
+        annotation_size: reading.size,
+        has_western_reading: reading.western,
+        reading_length: reading.length,
+        ..item.clone()
+    };
+    let placed = &mut placement.items[0];
+    let space = placed.width - reading.length;
+    let (start, interval) = if space >= 0.0 {
+        reading_spacing(
+            std::slice::from_ref(&other),
+            item.bases.len(),
+            space,
+            options,
+        )
+    } else {
+        let before = (-space / 2.0)
+            .min(placement.overhang_before)
+            .max(-space - placement.overhang_after);
+        (-before, 0.0)
+    };
+    placed
+        .shifts
+        .extend(reading_shifts(&paragraph.parts, &other, start, interval));
 }
 
 fn overhang_allowances(
@@ -1334,6 +1470,28 @@ type LineEnds = (
     Option<usize>,
     Option<usize>,
 );
+
+pub(super) fn compose(
+    paragraph: &ShapedParagraph,
+    source: &Paragraph,
+    options: &Options,
+    length: f32,
+    indent: f32,
+    vertical: bool,
+    scratch: &mut Scratch,
+) -> Vec<ComposedLine> {
+    let mut items = std::mem::take(&mut scratch.items);
+    let notes = warichu::prepare(paragraph, source, &mut items, options, length, indent);
+    let composer = ParagraphComposer::with_scratch(paragraph, &items, options, scratch);
+    let mut lines = composer.compose_with(length, indent, scratch);
+    composer.audit(&mut lines);
+    composer.return_scratch(scratch);
+    scratch.items = items;
+    if !notes.is_empty() {
+        warichu::restore(paragraph, &mut lines, notes, vertical);
+    }
+    lines
+}
 
 pub struct ParagraphComposer<'a> {
     paragraph: &'a ShapedParagraph,
@@ -2063,6 +2221,7 @@ impl<'a> ParagraphComposer<'a> {
             pens,
             advances,
             shifts,
+            sublines: Box::default(),
             width: pen + line_end - indent,
             length,
             indent,

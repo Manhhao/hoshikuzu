@@ -21,6 +21,7 @@ struct Row {
     overflow: f32,
     cells: Range<usize>,
     visual_order: Box<[usize]>,
+    segments: Box<[Range<usize>]>,
     rect: Option<Rect>,
     text: Range<u32>,
 }
@@ -216,26 +217,34 @@ impl Index {
                 pens.push((k, pen, advance))
             });
 
-            for &unit in &pens {
-                index.add_unit_cells(
-                    line,
-                    paragraph,
-                    (source, font_extents),
-                    unit,
-                    (x, y),
-                    &mut base_cells,
-                );
-            }
+            let mut segments = Vec::new();
+            let mut visual_order = Box::default();
+            for run in line.pen_runs(paragraph, &pens) {
+                let start = index.cells.len();
+                for &unit in run {
+                    index.add_unit_cells(
+                        line,
+                        paragraph,
+                        (source, font_extents),
+                        unit,
+                        (x, y),
+                        &mut base_cells,
+                    );
+                }
 
-            let cells = &mut index.cells[first..];
-            let visual_order = along_order(cells);
-            let at = |i: usize| visual_order.get(i).copied().unwrap_or(i);
-            for i in 1..cells.len() {
-                let next = cells[at(i)].along.0;
-                let cell = &mut cells[at(i - 1)];
-                cell.along.1 = next.max(cell.along.0);
-            }
+                let cells = &mut index.cells[start..];
+                visual_order = along_order(cells);
+                let at = |i: usize| visual_order.get(i).copied().unwrap_or(i);
+                for i in 1..cells.len() {
+                    let next = cells[at(i)].along.0;
+                    let cell = &mut cells[at(i - 1)];
+                    cell.along.1 = next.max(cell.along.0);
+                }
 
+                if !cells.is_empty() && run.len() < pens.len() {
+                    segments.push(start..index.cells.len());
+                }
+            }
             let across = if line.vertical {
                 (x - line.under, x + line.over)
             } else {
@@ -255,6 +264,7 @@ impl Index {
                 overflow: line.overflow,
                 cells: first..index.cells.len(),
                 visual_order,
+                segments: segments.into_boxed_slice(),
                 rect: None,
                 text,
             };
@@ -303,7 +313,11 @@ impl Index {
         } else {
             (y - shift - ascent, y - shift + descent)
         };
-        let hit_across = (across.0.min(font_box.0), across.1.max(font_box.1));
+        let hit_across = if line.subline(&unit.text).is_some() {
+            across
+        } else {
+            (across.0.min(font_box.0), across.1.max(font_box.1))
+        };
         let line_start = if line.vertical { y } else { x };
         let (start, end) = (
             line_start + pen + span.relative_offset.0,
@@ -517,18 +531,30 @@ impl Index {
             .filter(|row| !row.cells.is_empty())
             .min_by(|row, other| distance(row).total_cmp(&distance(other)))?;
         let (along, _) = Self::coordinates(row, x, y);
-        let cells = &self.cells[row.cells.clone()];
+        let distance = |range: &Range<usize>| {
+            let rect = self.rect(row, range.clone());
+            let dx = (rect.x - x).max(x - rect.x - rect.width).max(0.0);
+            let dy = (rect.y - y).max(y - rect.y - rect.height).max(0.0);
+            dx * dx + dy * dy
+        };
+        let segment = row
+            .segments
+            .iter()
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)));
+        let range = segment.unwrap_or(&row.cells);
+        let cells = &self.cells[range.clone()];
         let before = |cell: &Cell| (cell.along.0 + cell.along.1) / 2.0 <= along;
-        let order = &row.visual_order;
+        let order = segment.map(|_| along_order(cells));
+        let order = order.as_ref().unwrap_or(&row.visual_order);
         let n = if order.is_empty() {
             cells.partition_point(before)
         } else {
             order.partition_point(|&k| before(&cells[k]))
         };
-        let is_line_end = n == cells.len();
+        let is_line_end = n == cells.len() && range.end == row.cells.end;
         let i = n.min(cells.len() - 1);
         let cell = &cells[order.get(i).copied().unwrap_or(i)];
-        let offset = if is_line_end {
+        let offset = if n == cells.len() {
             cell.text.end
         } else {
             cell.text.start
@@ -552,21 +578,28 @@ impl Index {
             .iter()
             .filter(|row| row.text.end > range.start && row.text.start < range.end)
         {
-            let cells = &self.cells[row.cells.clone()];
-            let start = cells
-                .iter()
-                .position(|cell| cell.text.end > range.start && cell.text.start < range.end);
-            let Some(start) = start else { continue };
-            let end = start
-                + cells[start..]
+            let segments = if row.segments.is_empty() {
+                std::slice::from_ref(&row.cells)
+            } else {
+                &row.segments
+            };
+            for segment in segments {
+                let cells = &self.cells[segment.clone()];
+                let start = cells
                     .iter()
-                    .take_while(|cell| cell.text.start < range.end)
-                    .count();
+                    .position(|cell| cell.text.end > range.start && cell.text.start < range.end);
+                let Some(start) = start else { continue };
+                let end = start
+                    + cells[start..]
+                        .iter()
+                        .take_while(|cell| cell.text.start < range.end)
+                        .count();
 
-            out.push((
-                row.page,
-                self.rect(row, row.cells.start + start..row.cells.start + end),
-            ));
+                out.push((
+                    row.page,
+                    self.rect(row, segment.start + start..segment.start + end),
+                ));
+            }
         }
 
         out

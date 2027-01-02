@@ -373,6 +373,9 @@ impl Settings {
             },
         );
 
+        if self.is_jlreq() {
+            css += ":where(sup, sub) { font-size: 60%; }\n";
+        }
         css += "body { box-sizing: border-box !important; ";
         if !self.justify_text && !self.is_jlreq() {
             css += "text-align: start !important; line-break: strict !important; ";
